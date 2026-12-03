@@ -5,7 +5,8 @@ Decides how an upload is handled once intake has produced the canonical volume:
 * CT: the existing segmentation + meshing pipeline (unchanged).
 * MR: no segmentation; a volume-only result with data-driven display windows and a
   volumetric / 2D multi-slice classification.
-* CR / DX (X-ray): rejected with a plain message (not supported yet).
+* X-ray (CR / DX DICOM, PNG, JPEG; ANN-65): no segmentation or meshing; a 2D display image with a
+  ``kind: "xray_2d"`` manifest (:func:`write_xray_result`).
 
 DICOM uploads report their modality from the Modality tag. NIfTI / NRRD / MHA uploads carry
 no modality, so the client may pass a hint (``modality=MR``); without one they are treated as CT.
@@ -19,10 +20,19 @@ import shutil
 from pathlib import Path
 
 DEFAULT_MODALITY = "CT"
-XRAY_MODALITIES = frozenset({"CR", "DX"})
+XRAY_MODALITIES = frozenset({"CR", "DX", "XR"})
 # Hints accepted on job creation / start. "MRI" is accepted as a spelling of MR.
-MODALITY_ALIASES = {"CT": "CT", "MR": "MR", "MRI": "MR", "CR": "CR", "DX": "DX"}
-XRAY_MESSAGE = "X-ray support is coming soon; please upload a CT or MRI."
+MODALITY_ALIASES = {"CT": "CT", "MR": "MR", "MRI": "MR", "CR": "CR", "DX": "DX", "XR": "XR"}
+# X-ray images that did not reach the X-ray adapter (several images, or X-ray mixed into a series ZIP).
+XRAY_MESSAGE = "Upload one X-ray at a time, as a single DICOM file, PNG or JPEG."
+# A 3D volume file uploaded with an X-ray hint.
+XRAY_VOLUME_MESSAGE = "This file is a 3D volume, not an X-ray. Upload the X-ray as a single DICOM file, PNG or JPEG."
+XRAY_ROUTE = "xray"
+XRAY_KIND = "xray_2d"
+XRAY_REFERENCE_NOTE = (
+    "A single X-ray is a 2D image. Any 3D body shown with it is reference anatomy from a public dataset, "
+    "not the patient's own anatomy."
+)
 LIMITED_3D_WARNING = "Limited 3D: this series is not volumetric"
 
 # MR volumetric classifier: a series is "volumetric" when its slices are close to the in-plane
@@ -176,9 +186,15 @@ def select_dicom_series(series: list) -> tuple[object, str, str]:
 # ---------------------------------------------------------------------------
 
 def route_for(job_dir: Path) -> str:
-    """``"CT"`` or ``"MR"`` from the job's intake record; raises the X-ray message for CR/DX."""
+    """``"CT"``, ``"MR"`` or :data:`XRAY_ROUTE` from the job's intake record.
+
+    An X-ray route needs the X-ray adapter's record (``kind: "xray_2d"``); a CR/DX modality without it
+    raises the plain X-ray message.
+    """
     intake_file = job_dir / "intake.json"
     info = json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else {}
+    if info.get("kind") == XRAY_KIND:
+        return XRAY_ROUTE
     modality = normalize_modality(info.get("modality"), default=DEFAULT_MODALITY)
     if modality in XRAY_MODALITIES:
         raise ValueError(XRAY_MESSAGE)
@@ -225,4 +241,42 @@ def write_volume_only_result(job: str, job_dir: Path, volume: Path) -> dict:
         "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
     }
     (res / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
+
+
+def write_xray_result(job: str, job_dir: Path) -> dict:
+    """Write ``result/manifest.json`` for an X-ray job (``kind: "xray_2d"``). ``result/xray.png`` is already
+    written by the intake adapter. Everything here comes from the allowlisted intake record."""
+    info = json.loads((job_dir / "intake.json").read_text(encoding="utf-8"))
+    res = job_dir / "result"
+    image = info["display"]["file"]
+    if not (res / image).is_file():
+        raise ValueError("The X-ray display image is missing.")
+    xray = info["xray"]
+    spacing_source = next((k for k in ("PixelSpacing", "ImagerPixelSpacing") if xray.get(k)), None)
+    manifest = {
+        "version": 1,
+        "kind": XRAY_KIND,
+        "modality": info["modality"],
+        "image": image,
+        "dimensions": {"rows": xray["rows"], "columns": xray["columns"]},
+        "pixel_spacing_mm": xray[spacing_source] if spacing_source else None,
+        "pixel_spacing_source": spacing_source,
+        "pixel_spacing_note": "Row and column spacing of xray.png, for aspect ratio only; not a calibrated size.",
+        "xray": xray,
+        "reference_anatomy": {"patient_specific_3d": False, "note": XRAY_REFERENCE_NOTE},
+        "structures": [],
+        "volumes": {},
+        "warnings": list(info.get("warnings", [])),
+        "intake": info,
+        "processing": {
+            "segmentation": "skipped",
+            "meshing": "skipped",
+            "reason": "An X-ray is a single 2D image: it is shown as an image; no 3D model is built from it.",
+        },
+        "study": {"study_date": None, "series_description": "Uploaded X-ray", "study_hash": job[:12]},
+    }
+    tmp = res / "manifest.json.tmp"
+    tmp.write_text(json.dumps(manifest), encoding="utf-8")
+    tmp.replace(res / "manifest.json")
     return manifest

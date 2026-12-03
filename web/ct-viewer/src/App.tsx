@@ -25,6 +25,7 @@ import FindingsPanel from './ui/FindingsPanel'
 import OrientationMarkers from './ui/OrientationMarkers'
 import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
+import XrayResult from './xray/XrayResult'
 
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
@@ -518,6 +519,9 @@ export default function App() {
         </ul>
       </div>
     ) : null
+
+  // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
+  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} />
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>

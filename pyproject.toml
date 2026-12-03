@@ -16,6 +16,7 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
     "pydicom>=3.0",
+    "pillow>=10.0",
     "SimpleITK>=2.5",
     "nibabel>=5.3",
     "scikit-image>=0.25",

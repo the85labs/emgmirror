@@ -120,8 +120,13 @@ export interface Manifest {
   /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
   combined?: { web: string; print?: string }
   volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; image?: string }
-  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR). */
+  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray. */
   kind?: string
+  /** X-ray results (`kind: "xray_2d"`): the display image file, its size, and the reference-anatomy note. */
+  image?: string
+  dimensions?: { rows: number; columns: number }
+  pixel_spacing_mm?: number[] | null
+  reference_anatomy?: { patient_specific_3d: boolean; note: string }
   /** MR series classification: a bare value or the classifier record `{classification, rule, measured, ...}`. */
   classification?: MrClassification | { classification?: MrClassification } | null
   /** Data-driven display window for non-HU images. */

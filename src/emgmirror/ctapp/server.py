@@ -2,7 +2,9 @@
 
 One process: serves the built viewer, accepts one CT upload per job (NIfTI or a zip of DICOM files),
 runs the segmentation engine (``emgmirror.ctseg``) and the mesh pipeline (``emgmirror.ctmesh``) in a
-single background worker, and serves the result folder the viewer opens. Right after intake the
+single background worker, and serves the result folder the viewer opens. A single X-ray (DICOM CR/DX,
+PNG or JPEG) skips segmentation and meshing: it becomes ``result/xray.png`` with a ``kind: "xray_2d"``
+manifest, and its original upload is removed once that succeeds (ANN-65). Right after intake the
 canonical volume is published with ``result/preview.json`` (job step ``preview_ready``) so the viewer can
 show a 3D volume render while segmentation and meshing continue.
 
@@ -129,7 +131,8 @@ def _series_listing(d: Path) -> dict:
 
 def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
     """Route by intake modality. Returns True when the job was finished here (MR volume-only);
-    False for CT, which continues through segmentation and meshing. X-ray raises a plain message."""
+    False for CT, which continues through segmentation and meshing. X-ray jobs never get here
+    (``_finish_xray``)."""
     from emgmirror.ctapp.modality import route_for, write_volume_only_result
 
     if route_for(d) == "CT":
@@ -140,6 +143,48 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
         _write_json(d / "result" / "manifest.json", m)
     _status(d, state="done", step="done", seconds=round(time.time() - t0))
     _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
+    return True
+
+
+def _finish_xray(job: str, d: Path, t0: float) -> None:
+    """Finish an X-ray job (ANN-65): write the ``xray_2d`` manifest next to ``result/xray.png``, then remove the
+    original upload and its extracted copy, which may hold identifying DICOM tags or image metadata. Only the
+    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job loses its upload at once too
+    (:func:`_discard_failed_xray`)."""
+    from emgmirror.ctapp.modality import write_xray_result
+
+    write_xray_result(job, d)
+    _discard_xray_upload(d)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
+
+
+def _discard_xray_upload(d: Path) -> None:
+    """Remove an X-ray job's original upload and its extracted copy (they may hold identifying tags or metadata)."""
+    for up in d.glob("upload.*"):
+        up.unlink(missing_ok=True)
+    shutil.rmtree(d / "input_package", ignore_errors=True)
+    for stale in ("input_package.json", SERIES_FILE):
+        (d / stale).unlink(missing_ok=True)
+
+
+def _discard_failed_xray(job: str, d: Path) -> bool:
+    """After any failure of an X-ray job, delete the raw upload now instead of at the lazy retention cleanup
+    (review finding R5), together with any partial result. The job cannot be retried afterwards: the user
+    uploads the X-ray again. Returns True when the job was an X-ray job."""
+    from emgmirror.ctapp.intake import is_xray_upload
+
+    up = next(d.glob("upload.*"), None)
+    try:
+        xray = up is not None and is_xray_upload(up, d)
+    except Exception:  # noqa: BLE001 - never let the clean-up hide the original failure
+        xray = False
+    if not xray:
+        return False
+    _discard_xray_upload(d)
+    shutil.rmtree(d / "result", ignore_errors=True)
+    _status(d, retryable=False, action="Upload the X-ray again.", upload_deleted=True)
+    _log(job, "x-ray upload deleted after failure")
     return True
 
 
@@ -359,7 +404,10 @@ def _process(job: str) -> None:
         ct = _to_nifti(job, d)
         from emgmirror.ctapp.modality import route_for
 
-        modality = route_for(d)  # raises the plain X-ray message for CR/DX
+        modality = route_for(d)  # "CT", "MR" or "xray"
+        if modality == "xray":  # ANN-65: a 2D image only; no preview volume, segmentation or meshing
+            _finish_xray(job, d, t0)
+            return
         _write_preview(job, d, ct, t0, modality=modality)
         if _finish_non_ct(job, d, ct, t0):
             return
@@ -467,6 +515,7 @@ def _process(job: str) -> None:
         failure = classify_exception(e, job)
         _status(d, state="failed", **failure.status())
         _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
+        _discard_failed_xray(job, d)
 
 
 def _worker() -> None:
@@ -500,7 +549,8 @@ def create_job(name: str = "scan.zip", modality: str | None = None):
     hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
-        raise HTTPException(400, "Upload a CT series ZIP or a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, .mhd, .hdr).")
+        raise HTTPException(400, "Upload a CT series ZIP, a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, "
+                                 ".mhd, .hdr), or a single X-ray (.dcm, .png, .jpg).")
     _cleanup()
     job = secrets.token_hex(12)
     d = JOBS / job
