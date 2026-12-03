@@ -1,10 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { py, shot, startUploadServer, type UploadServer } from './e2e/server'
 
 // ANN-74: what a doctor does, end to end, with no stubs. A synthetic CT DICOM series (scripts/make_synthetic_dicom.py,
 // no patient data) is uploaded through the upload page to the REAL FastAPI server (emgmirror.ctapp.server, its own
@@ -15,13 +14,9 @@ import zlib from 'node:zlib'
 // machine, as in CI where TotalSegmentator is not installed: the job must then fail with a classified error
 // (ANN-29 model_unavailable), never a generic one, while the volume and slices stay usable.
 //
-// Needs Python with the package's dependencies (pip install -e .). CTAPP_PYTHON picks the interpreter.
+// The server, the Python helper and evidence screenshots come from the shared harness (tests/e2e/server.ts).
 
-const VIEWER = path.join(import.meta.dirname, '..')
-const REPO = path.join(VIEWER, '..', '..')
-const PYTHON = process.env.CTAPP_PYTHON || 'python3'
-const NO_SEG = path.join(import.meta.dirname, 'e2e_upload', 'no_segmentation')
-const SHOT = path.join(VIEWER, 'test-results', 'ANN-74_e2e_upload_crosshair.png')
+const SHOT_NAME = 'ANN-74_e2e_upload_crosshair' // test-results/<name>.png, uploaded by the CI viewer job
 
 type Vec3 = [number, number, number]
 interface Landmark { lps_mm: Vec3; ijk: Vec3; tissue: string; hu: number }
@@ -37,73 +32,26 @@ interface Synthetic {
 }
 
 let tmp = ''
-let server: ChildProcess | null = null
-let serverLog = ''
+let server: UploadServer | null = null
 let base = ''
 let syn: Synthetic
 let huExpected: Record<string, [number, number]>
-
-function py(args: string[], env: NodeJS.ProcessEnv = {}): string {
-  const r = spawnSync(PYTHON, args, { cwd: REPO, encoding: 'utf8', env: { ...process.env, PYTHONPATH: path.join(REPO, 'src'), ...env } })
-  if (r.status !== 0) throw new Error(`${PYTHON} ${args.join(' ')} failed (${r.status}): ${r.stderr || r.error}`)
-  return r.stdout
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer()
-    s.once('error', reject)
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as net.AddressInfo).port
-      s.close(() => resolve(port))
-    })
-  })
-}
 
 test.describe.configure({ mode: 'serial' })
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
 
 test.beforeAll(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctapp-e2e-'))
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctapp-e2e-input-'))
   syn = JSON.parse(py(['scripts/make_synthetic_dicom.py', path.join(tmp, 'synthetic_ct.zip'), '--json']))
   huExpected = JSON.parse(py(['-c', 'import json; from emgmirror.ct.validate import HU_EXPECTED; print(json.dumps(HU_EXPECTED))']))
   expect(syn.zip_bytes).toBeLessThanOrEqual(2 * 1024 * 1024)
-
-  const port = await freePort()
-  base = `http://127.0.0.1:${port}`
-  server = spawn(PYTHON, ['-m', 'uvicorn', 'emgmirror.ctapp.server:app', '--host', '127.0.0.1', '--port', String(port)], {
-    cwd: REPO,
-    env: {
-      ...process.env,
-      PYTHONPATH: [NO_SEG, path.join(REPO, 'src')].join(path.delimiter),
-      CTAPP_DATA: path.join(tmp, 'data'),
-      CTAPP_WEB: path.join(VIEWER, 'dist'),
-      PYTHONUNBUFFERED: '1',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const keep = (b: Buffer) => (serverLog = (serverLog + b.toString()).slice(-20_000))
-  server.stdout!.on('data', keep)
-  server.stderr!.on('data', keep)
-  const t0 = Date.now()
-  for (;;) {
-    if (server.exitCode !== null) throw new Error(`upload server exited (${server.exitCode}):\n${serverLog}`)
-    try {
-      if ((await fetch(`${base}/api/health`)).ok) break
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() - t0 > 60_000) throw new Error(`upload server did not start:\n${serverLog}`)
-    await new Promise((r) => setTimeout(r, 250))
-  }
+  // segmentation unavailable, as in CI (no TotalSegmentator): see tests/e2e_upload/no_segmentation
+  server = await startUploadServer({ noSegmentation: true })
+  base = server.base
 })
 
 test.afterAll(async () => {
-  if (server && server.exitCode === null) {
-    server.kill('SIGTERM')
-    await new Promise((r) => setTimeout(r, 300))
-    if (server.exitCode === null) server.kill('SIGKILL')
-  }
+  await server?.stop()
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
 })
 
@@ -269,8 +217,7 @@ test('upload a DICOM ZIP to the real server, open the preview, Point-click a bon
   expect(mirror).toBeLessThan(lo)
 
   await page.waitForTimeout(500) // let the crosshair frame settle for the screenshot
-  fs.mkdirSync(path.dirname(SHOT), { recursive: true })
-  await page.screenshot({ path: SHOT })
+  const shotFile = await shot(page, SHOT_NAME)
 
   // ---- segmentation is unavailable here: a classified failure (ANN-29), not a generic one; slices stay usable
   await expect
@@ -290,7 +237,7 @@ test('upload a DICOM ZIP to the real server, open the preview, Point-click a bon
 
   expect(errors).toEqual([])
   test.info().annotations.push({ type: 'timing', description: `preview open ${previewSeconds.toFixed(1)} s, total ${((Date.now() - t0) / 1000).toFixed(1)} s` })
-  console.log(`[e2e_upload] job ${job}: preview open in ${previewSeconds.toFixed(1)} s; click LPS ${lps.map((v) => v.toFixed(1))} (expected ${expected}); HU ${hu}; screenshot ${SHOT}`)
+  console.log(`[e2e_upload] job ${job}: preview open in ${previewSeconds.toFixed(1)} s; click LPS ${lps.map((v) => v.toFixed(1))} (expected ${expected}); HU ${hu}; screenshot ${shotFile}`)
 })
 
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
