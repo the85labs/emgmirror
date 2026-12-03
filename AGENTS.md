@@ -23,6 +23,8 @@ comment on your issue wins over this file.
    - If several agents run on one machine, give each agent its own git worktree
      (`git worktree add ../wt-ann-<n> -b ann-<n>-<slug>`).
    - Never let two agents share a working folder.
+   - Give each worktree its own `.venv` (`pip install -e .` inside it). An editable install points at the
+     folder it was installed from, so a shared venv silently tests another checkout's code.
    - Touch only the files or area the issue names.
    - No drive-by refactors. Note them in the PR as follow-ups.
 4. **Commits.** Write `Ref ANN-<n>: <what>` and end every commit with a trailer naming the agent, e.g.
