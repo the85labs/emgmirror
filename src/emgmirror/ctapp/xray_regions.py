@@ -275,9 +275,9 @@ def _resolve_side(metadata: dict, policy: str | None, reasons: list[str]) -> tup
 def _suggest(metadata: dict) -> dict:
     """Region / view / side hints from free-text descriptions. Never used as resolved values.
 
-    NOT USED IN PRODUCTION: the ANN-65 intake never keeps SeriesDescription / ProtocolName / StudyDescription
-    (free text can hold names), so ``suggested`` is all None for real uploads. Do not add those tags to the
-    intake allowlist without a vocabulary filter."""
+    The output holds only vocabulary ids (region id, a ``VIEWS`` code, a ``SIDES`` code), never text from the
+    input. The ANN-65 intake runs this on SeriesDescription / ProtocolName in memory (``suggest_from_text``)
+    and stores only that output; the raw descriptions are never stored (they can hold names)."""
     defined, variants, *_ = _term_index()
     terms = {**variants, **defined}
     region_hits: list[str] = []
@@ -296,6 +296,35 @@ def _suggest(metadata: dict) -> dict:
             view = view or _TEXT_VIEW.get(t)
             side = side or _TEXT_SIDE.get(t)
     return {"region": region_hits[0] if len(region_hits) == 1 else None, "view": view, "side": side}
+
+
+HINT_SOURCE = "description_hint"
+
+
+def suggest_from_text(texts: dict) -> dict | None:
+    """A storable description hint: ``{suggested_region, suggested_view, suggested_side, source}`` with
+    vocabulary ids only (``None`` per field when nothing matched), or ``None`` when nothing matched at all.
+
+    ``texts`` maps free-text tag keywords (SeriesDescription, ProtocolName, StudyDescription) to their values.
+    It is read in memory only; nothing from it is returned except vocabulary ids."""
+    hint = _suggest({k: v for k, v in (texts or {}).items() if k in _FREE_TEXT_KEYS})
+    if not any(hint.values()):
+        return None
+    return {"suggested_region": hint["region"], "suggested_view": hint["view"], "suggested_side": hint["side"],
+            "source": HINT_SOURCE}
+
+
+def _stored_hint(metadata: dict) -> dict | None:
+    """``suggested`` from a stored ``description_hint`` (intake record), keeping only valid vocabulary ids."""
+    hint = metadata.get(HINT_SOURCE)
+    if not isinstance(hint, dict):
+        return None
+    region = hint.get("suggested_region")
+    view = hint.get("suggested_view")
+    side = hint.get("suggested_side")
+    return {"region": region if region in regions() else None,
+            "view": view if view in VIEWS[:-1] else None,
+            "side": side if side in SIDES else None}
 
 
 def resolve(metadata: dict | None) -> dict:
@@ -342,6 +371,6 @@ def resolve(metadata: dict | None) -> dict:
         "candidates": candidates,
         "out_of_mvp": out_of_mvp,
         "laterality": policy,
-        "suggested": _suggest(md),
+        "suggested": _stored_hint(md) or _suggest(md),
         "source": {"region": region_src, "view": view_src, "side": side_src},
     }
