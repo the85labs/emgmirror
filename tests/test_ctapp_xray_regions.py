@@ -416,3 +416,30 @@ def test_known_view_position(raw, term):
 @pytest.mark.parametrize("raw, side", [("L", "L"), ("right", "R"), ("U", "U"), ("B", "B"), ("JOHN", None), (None, None)])
 def test_known_laterality(raw, side):
     assert xr.known_laterality(raw) == side
+
+
+# ---------------------------------------------------------------- description hint (ANN-67 A3)
+
+def test_suggest_from_text_returns_vocabulary_ids_only():
+    hint = xr.suggest_from_text({"SeriesDescription": "RAVI KUMAR KNEE LAT RT", "PatientName": "KNEE"})
+    assert hint == {"suggested_region": "knee", "suggested_view": "LAT", "suggested_side": "R",
+                    "source": "description_hint"}
+    assert "RAVI" not in json.dumps(hint) and "KUMAR" not in json.dumps(hint)
+
+
+@pytest.mark.parametrize("texts", [{}, None, {"SeriesDescription": "JOHN DOE"}, {"PatientName": "KNEE LAT RT"}])
+def test_suggest_from_text_nothing_matched(texts):
+    assert xr.suggest_from_text(texts) is None
+
+
+def test_stored_hint_feeds_suggested_but_never_resolves():
+    md = {"BodyPartExamined": None, "description_hint": xr.suggest_from_text({"ProtocolName": "KNEE LAT RT"})}
+    r = resolve(md)
+    assert r["suggested"] == {"region": "knee", "view": "LAT", "side": "R"}
+    assert r["region"] is None and r["side"] is None and r["view"] == "unknown" and r["needs_confirmation"]
+
+
+def test_stored_hint_with_foreign_values_is_dropped():
+    r = resolve({"description_hint": {"suggested_region": "JOHN DOE", "suggested_view": "X", "suggested_side": "Q"}})
+    assert r["suggested"] == {"region": None, "view": None, "side": None}
+    assert "JOHN" not in json.dumps(r)
