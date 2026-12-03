@@ -1,12 +1,52 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { join, type Manifest } from '../lib/manifest'
+import { isXrayReference, type XrayImage, type XrayReferenceManifest } from './contract'
+import ConfirmForm from './ConfirmForm'
+import SkeletonView, { type XrayMode } from './SkeletonView'
+import XrayLabels from './XrayLabels'
+import AboutModel from './AboutModel'
 
-/** Minimal result view for a single X-ray (`kind: "xray_2d"`, ANN-65): the display image with a "2D X-ray" label.
- * The reference-skeleton view is a later story (ANN-67). */
+/**
+ * X-ray result page. OWNER after the ANN-67 scaffold: X5 (shell, mode toggle). It mounts X4's ConfirmForm and
+ * X6's XrayLabels / AboutModel.
+ *
+ * - `kind: "xray_reference"` (v2, ANN-67): confirm form until `images[0].confirmed`, then the reference skeleton.
+ *   One image per upload: only `images[0]` is rendered.
+ * - `kind: "xray_2d"` (v1, ANN-65): legacy plain 2D image (jobs from before ANN-67, kept for 24 h).
+ */
 export default function XrayResult({ base, manifest }: { base: string; manifest: Manifest }) {
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
+  if (isXrayReference(manifest)) return <XrayReference base={base} manifest={manifest} />
+  return <LegacyXray base={base} manifest={manifest} />
+}
+
+function XrayReference({ base, manifest }: { base: string; manifest: XrayReferenceManifest }) {
+  const job = new URLSearchParams(location.search).get('job') ?? ''
+  const [image, setImage] = useState<XrayImage>(manifest.images[0])
+  const [mode] = useState<XrayMode>('on_body')
+  const [aboutOpen, setAboutOpen] = useState(false)
+  const locked = image.confirmed === null // AC A5: no 3D view before Confirm
+  return (
+    <div className="xray-result xray-reference" data-testid="xray-reference" data-locked={locked ? 'true' : 'false'}>
+      <main id="main">
+        {locked ? (
+          <ConfirmForm job={job} manifest={manifest} image={image} onConfirmed={setImage} />
+        ) : (
+          <>
+            <SkeletonView base={base} manifest={manifest} image={image} mode={mode} />
+            <XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />
+            <AboutModel manifest={manifest} image={image} open={aboutOpen} onClose={() => setAboutOpen(false)} />
+          </>
+        )}
+      </main>
+    </div>
+  )
+}
+
+/** ANN-65 `xray_2d` view, unchanged. */
+function LegacyXray({ base, manifest }: { base: string; manifest: Manifest }) {
   const image = typeof manifest.image === 'string' ? manifest.image : 'xray.png'
   const dims = manifest.dimensions
   const warnings = manifest.warnings ?? []

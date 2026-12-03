@@ -120,7 +120,8 @@ export interface Manifest {
   /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
   combined?: { web: string; print?: string }
   volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; image?: string }
-  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray. */
+  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray
+   * (ANN-65, legacy); 'xray_reference' (version 2) for an X-ray on the reference skeleton (ANN-67, see src/xray/contract.ts). */
   kind?: string
   /** X-ray results (`kind: "xray_2d"`): the display image file, its size, and the reference-anatomy note. */
   image?: string
@@ -275,7 +276,9 @@ export async function loadManifest(base: string): Promise<Manifest> {
   const r = await fetch(join(base, 'manifest.json'))
   if (!r.ok) throw new Error(`Could not read the result (manifest.json: HTTP ${r.status}).`)
   const m = (await r.json()) as Manifest
-  if (m.version !== 1) throw new Error(`This result uses format version ${m.version}; this viewer reads version 1.`)
+  // ANN-67: an X-ray on the reference skeleton is the only version-2 result (contract: src/xray/contract.ts)
+  const xrayV2 = m.version === 2 && m.kind === 'xray_reference'
+  if (m.version !== 1 && !xrayV2) throw new Error(`This result uses format version ${m.version}; this viewer reads version 1.`)
   return m
 }
 

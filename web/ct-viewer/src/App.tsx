@@ -521,7 +521,7 @@ export default function App() {
     ) : null
 
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
-  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} />
+  if (manifest?.kind === 'xray_2d' || manifest?.kind === 'xray_reference') return <XrayResult base={base} manifest={manifest} />
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>

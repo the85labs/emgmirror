@@ -63,7 +63,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build viewer
+      # ANN-67: test hooks (src/lib/testHooks.ts) must never ship. Build once WITHOUT the flag, as the
+      # Dockerfile does, and fail if a hook name is in the bundle.
+      - name: Production bundle has no test hooks
+        run: |
+          npx vite build --outDir dist-prod --emptyOutDir
+          if grep -rl "__xrayDebug" dist-prod/; then echo "test hook found in the production bundle"; exit 1; fi
+
+      - name: Build viewer (with test hooks, for Playwright)
+        env:
+          VITE_TEST_HOOKS: "1"
         run: npm run build
 
       - name: Install Playwright Chromium
@@ -80,4 +89,13 @@ jobs:
         with:
           name: e2e-upload-screenshot
           path: web/ct-viewer/test-results/ANN-74_e2e_upload_crosshair.png
+          if-no-files-found: ignore
+
+      # ANN-67 evidence: every screenshot written by shot() (test names carry the AC ids, e.g. e1_unknown_region.png)
+      - name: Upload the X-ray evidence screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ann-67-evidence
+          path: web/ct-viewer/test-results/*.png
           if-no-files-found: ignore
