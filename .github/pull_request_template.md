@@ -1,37 +1,48 @@
 <!--
-Title: "ANN-<id>: <summary>" only if this PR COMPLETES the Linear issue (merging auto-closes it).
-       "Ref ANN-<id>: <summary>" for partial / evidence PRs.
-Branch: ann-<id>-<slug>.  Only issues you CLAIMED in Linear (label agent-ready). The EM reviews and merges.
+Title: "ANN-<n>: <summary>" if this PR COMPLETES the issue; "Ref ANN-<n>: <summary>" if it is partial.
+Branch: ann-<n>-<slug>. Only for an issue labelled agent-ready that a maintainer marked claimed:<you>.
+Rules: AGENTS.md. tech-lead reviews; founder-cto merges. Never merge your own PR.
 -->
 
-## Linear
-ANN-<id>: https://linear.app/anna-body-ct/issue/ANN-<id>
+## Issue
+Closes #<github-issue> (ANN-<n>)
 
 ## What changed and why
 -
 
-## Acceptance criteria (copy from the issue, tick what this PR demonstrates)
-- [ ]
+## Acceptance criteria: evidence
+Copy every AC from the issue. Write PASS only with linked evidence (a test name, screenshot or recording).
+Anything not demonstrated is UNVERIFIED.
 
-## Tests (exact commands + counts; separate pre-existing failures from new ones)
+| # | Acceptance criterion | Evidence (test name / screenshot / recording) | PASS / UNVERIFIED |
+|---|---|---|---|
+| 1 | | | |
+
+## Failure states demonstrated
+List every failure or edge state named in the issue, with its evidence. The happy path alone doesn't clear an item.
+
+| State | Evidence | PASS / UNVERIFIED |
+|---|---|---|
+| | | |
+
+## Tests (exact commands + counts)
 ```
-python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py tests/test_ct_validate.py tests/test_ctapp_modality.py tests/test_ctapp_preview.py -q
-cd web/ct-viewer && npm ci && npm run build && npx playwright test --trace off
+python -m pytest tests -q
+cd web/ct-viewer && npm ci && npm run build && npx playwright test --workers=1 --trace off
 ```
-Result:
+Result (passed / skipped / failed). Mark pre-existing failures separately from new ones:
 
-## Evidence
-Screenshots / clips for UI work (synthetic or public data only), timings, benchmark JSON:
-
-## Data provenance
-Datasets used and their licences (no patient data, no weights in git):
-
-## Known limitations / follow-ups
+## Limits / not done
+What this PR does not do, what is untested, and any known risks:
 -
 
+## Data provenance
+Test data used (synthetic, or public with its licence). No patient data:
+
 ## Checklist
-- [ ] Claimed in Linear; READY comment posted after opening this PR
-- [ ] No patient data, identifiers, credentials, tokens or model weights
-- [ ] Geometry / provenance preserved; measured vs reference/derived views labelled; no HU wording for MR
-- [ ] No clinical or diagnostic claims
-- [ ] No cloud resources created or changed
+- [ ] Only my claimed issue's files and area were changed
+- [ ] No secrets, tokens, `.env` values, model weights or patient data
+- [ ] No diagnostic, finding, measurement or "your bones" wording
+- [ ] Geometry and laterality preserved; no default body side
+- [ ] New dependencies (if any) are permissively licensed and named above
+- [ ] Commits carry `Ref ANN-<n>:` and an `Agent:` trailer
