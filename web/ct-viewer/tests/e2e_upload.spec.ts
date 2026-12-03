@@ -15,11 +15,19 @@ import zlib from 'node:zlib'
 // machine, as in CI where TotalSegmentator is not installed: the job must then fail with a classified error
 // (ANN-29 model_unavailable), never a generic one, while the volume and slices stay usable.
 //
-// Needs Python with the package's dependencies (pip install -e .). CTAPP_PYTHON picks the interpreter.
+// Needs Python with the package's dependencies (pip install -e .). Interpreter: CTAPP_PYTHON if set (CI sets
+// `python`), else the repo's .venv if there is one, else python3. Bare `python` is never the fallback: on Windows
+// it can be the Microsoft Store alias, not a real interpreter.
 
 const VIEWER = path.join(import.meta.dirname, '..')
 const REPO = path.join(VIEWER, '..', '..')
-const PYTHON = process.env.CTAPP_PYTHON || 'python3'
+const PYTHON = pythonFor(REPO)
+
+function pythonFor(repo: string): string {
+  if (process.env.CTAPP_PYTHON) return process.env.CTAPP_PYTHON
+  const venv = process.platform === 'win32' ? path.join(repo, '.venv', 'Scripts', 'python.exe') : path.join(repo, '.venv', 'bin', 'python')
+  return fs.existsSync(venv) ? venv : 'python3'
+}
 const NO_SEG = path.join(import.meta.dirname, 'e2e_upload', 'no_segmentation')
 const SHOT = path.join(VIEWER, 'test-results', 'ANN-74_e2e_upload_crosshair.png')
 
