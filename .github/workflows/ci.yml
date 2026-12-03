@@ -48,6 +48,18 @@ jobs:
           cache: npm
           cache-dependency-path: web/ct-viewer/package-lock.json
 
+      # tests/e2e_upload.spec.ts (ANN-74) starts the real upload server: it needs the package's runtime
+      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install upload server dependencies
+        working-directory: .
+        run: python -m pip install -e .
+
       - name: Install dependencies
         run: npm ci
 
@@ -58,4 +70,14 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run Playwright tests
+        env:
+          CTAPP_PYTHON: python
         run: npx playwright test --trace off
+
+      - name: Upload the end-to-end upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-upload-screenshot
+          path: web/ct-viewer/test-results/ANN-74_e2e_upload_crosshair.png
+          if-no-files-found: ignore
