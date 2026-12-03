@@ -687,6 +687,8 @@ XRAY_TAG_ALLOWLIST = (
     "RescaleSlope", "RescaleIntercept", "ModalityLUTSequence", "VOILUTSequence", "VOILUTFunction", "WindowCenter",
     "WindowWidth", "Rows", "Columns", "BitsAllocated", "BitsStored", "HighBit", "PixelRepresentation",
     "SamplesPerPixel", "NumberOfFrames", "BurnedInAnnotation",
+    # Free text, read in memory only for the description hint; only vocabulary ids from it are stored.
+    "SeriesDescription", "ProtocolName",
 )
 XRAY_UNREADABLE = "We couldn't read the image in this file. Upload a single X-ray as a DICOM file, PNG or JPEG."
 XRAY_BURNED_IN_WARNING = "This image may have names or details printed on it."
@@ -870,6 +872,25 @@ def _vocabulary_fields(ds) -> dict:
     return out
 
 
+def _description_hint(ds) -> dict | None:
+    """Region / view / side suggestion from SeriesDescription and ProtocolName (ANN-67 A3).
+
+    The descriptions are read in memory and passed to the ANN-66 suggester; only its vocabulary ids are
+    returned (``{suggested_region, suggested_view, suggested_side, source}``). The text itself is never stored,
+    logged or echoed: a description can hold a name. A suggestion never sets region, view or side."""
+    from emgmirror.ctapp import xray_regions
+
+    texts = {}
+    for key in ("SeriesDescription", "ProtocolName"):
+        value = ds.get(key)
+        if isinstance(value, str) and value.strip():
+            texts[key] = value
+    try:
+        return xray_regions.suggest_from_text(texts)
+    except Exception:  # noqa: BLE001 - a hint is optional; never fail the upload or echo the text
+        return None
+
+
 def _spacing(ds, keyword: str) -> List[float] | None:
     """(row, column) spacing in mm from a two-valued DS attribute; ``None`` when absent or implausible."""
     value = ds.get(keyword)
@@ -1019,7 +1040,7 @@ def _decode_dicom(path: Path) -> dict:
         warnings.append(XRAY_FOR_PROCESSING_WARNING)
     if _code_string(ds.get("BurnedInAnnotation")) != "NO":
         warnings.append(XRAY_BURNED_IN_WARNING)
-    xray = {"modality": modality, **_vocabulary_fields(ds),
+    xray = {"modality": modality, **_vocabulary_fields(ds), "description_hint": _description_hint(ds),
             "PixelSpacing": _spacing(ds, "PixelSpacing"),
             "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing")}
     display = {
@@ -1074,7 +1095,8 @@ def _xray_from_bitmap(path: Path, kind: str) -> dict:
     display = {"photometric_interpretation": None, "presentation_lut_shape": None, "presentation_intent": None,
                "window": window, "inverted": False, "inversion": "not inverted (PNG/JPEG are shown as stored)"}
     xray = {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None, "ImageLaterality": None,
-            "Laterality": None, "unrecognised": {}, "PixelSpacing": None, "ImagerPixelSpacing": None}
+            "Laterality": None, "unrecognised": {}, "description_hint": None, "PixelSpacing": None,
+            "ImagerPixelSpacing": None}
     return {"unit": unit, "xray": xray, "display": display, "warnings": [XRAY_BURNED_IN_WARNING],
             "source_format": kind.upper(), "modality_source": "PNG/JPEG image (no modality recorded; shown as XR)",
             "sop_class": None, "frames": 1}

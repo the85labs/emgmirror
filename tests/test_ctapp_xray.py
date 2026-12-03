@@ -212,7 +212,11 @@ def test_metadata_allowlist_extracted(tmp_path):
     info, job = run_intake(tmp_path, write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX"))
     assert info["xray"] == {
         "modality": "DX", "BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "L",
-        "Laterality": "L", "unrecognised": {}, "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
+        "Laterality": "L", "unrecognised": {},
+        # from SeriesDescription "PHISERIESDESC LEFT": ids only, never the text
+        "description_hint": {"suggested_region": None, "suggested_view": None, "suggested_side": "L",
+                             "source": "description_hint"},
+        "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
         "rows": ROWS, "columns": COLS,
     }
     on_disk = json.loads((job / "intake.json").read_text())
@@ -255,6 +259,23 @@ def test_plain_names_in_vocabulary_tags_never_reach_any_output(jobs, monkeypatch
     if tag in ("BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality"):
         assert info["xray"][tag] is None and info["xray"]["unrecognised"] == {tag: True}
     assert_no_phi(d, skip_upload=False, extra=PLAIN_NAMES)
+
+
+@pytest.mark.parametrize("tag", ["SeriesDescription", "ProtocolName"])
+def test_description_with_a_name_stores_only_the_suggestion_ids(jobs, monkeypatch, tag):
+    """ANN-67 A3: "KNEE LAT RT" in a description still gives a suggestion; the text (and the name) is never kept."""
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    extra = {"SeriesDescription": "", tag: "RAVI KUMAR KNEE LAT RT", "BodyPartExamined": "", "ViewPosition": "",
+             "ImageLaterality": "", "Laterality": ""}
+    job, d = _xray_job(jobs, lambda d: write_xray_dicom(d / "upload.dcm", "DX", extra=extra))
+    server._process(job)
+    want = {"suggested_region": "knee", "suggested_view": "LAT", "suggested_side": "R", "source": "description_hint"}
+    info = json.loads((d / "intake.json").read_text())
+    manifest = json.loads((d / "result" / "manifest.json").read_text())
+    assert info["xray"]["description_hint"] == want and manifest["xray"]["description_hint"] == want
+    # a suggestion never fills the tag fields
+    assert info["xray"]["BodyPartExamined"] is None and info["xray"]["ImageLaterality"] is None
+    assert_no_phi(d, skip_upload=False, extra=["RAVI", "KUMAR", "KNEE LAT RT"])
 
 
 @pytest.mark.parametrize("raw,stored", [(" knee joint ", "KNEE JOINT"), ("l-spine", "LSPINE"), ("Skull", "SKULL"),
@@ -300,9 +321,13 @@ def test_no_phi_in_any_output(tmp_path, mod, photometric):
     written = assert_no_phi(job)
     assert {p.name for p in written} == {"intake.json", "xray.png"}
     assert png_chunks(job / "result" / "xray.png") == ["IHDR", "IDAT", "IEND"]
-    text = json.dumps(info)
+    # SeriesDescription / ProtocolName are read in memory for the description hint, so the privacy block
+    # lists them as read; no field of the record holds them or any other identifying attribute
+    assert {"SeriesDescription", "ProtocolName"} <= set(info["privacy"]["attributes_read"])
+    record = {k: v for k, v in info.items() if k != "privacy"}
+    text = json.dumps(record)
     for keyword in ("PatientName", "PatientID", "BirthDate", "Institution", "Accession", "Referring",
-                    "StudyDescription", "SeriesDescription", "SOPInstanceUID", "StudyInstanceUID"):
+                    "StudyDescription", "SeriesDescription", "ProtocolName", "SOPInstanceUID", "StudyInstanceUID"):
         assert keyword not in text
 
 
@@ -350,7 +375,8 @@ def test_png_text_chunks_are_stripped(tmp_path):
     info, _ = run_intake(tmp_path, job / "upload.png")
     assert info["modality"] == "XR" and info["source_format"] == "PNG"
     assert info["xray"] == {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None,
-                            "ImageLaterality": None, "Laterality": None, "unrecognised": {}, "PixelSpacing": None,
+                            "ImageLaterality": None, "Laterality": None, "unrecognised": {},
+                            "description_hint": None, "PixelSpacing": None,
                             "ImagerPixelSpacing": None, "rows": ROWS, "columns": COLS}
     assert png_chunks(job / "result" / "xray.png") == ["IHDR", "IDAT", "IEND"]
     assert np.array_equal(display(job), np.clip(phantom() / 16, 0, 255).astype(np.uint8))  # 8-bit: shown as is
@@ -495,6 +521,53 @@ def test_ct_zip_without_preambles_and_a_thumbnail_is_not_an_xray(tmp_path):
         intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
     assert "X-ray" not in str(err.value)
     assert not (job / "result" / "xray.png").exists() and not (job / "intake.json").exists()
+
+
+@pytest.mark.parametrize("junk", [
+    "__MACOSX/._x.dcm",  # macOS Archive Utility
+    "__MACOSX/folder/notes",  # anything under __MACOSX
+    "._x.dcm",  # AppleDouble file outside __MACOSX
+    ".DS_Store",
+    "folder/.DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+])
+def test_single_xray_zip_with_os_junk_is_still_an_xray(tmp_path, junk):
+    """R1 must not break ZIPs made on macOS / Windows: their metadata files are ignored, one per case."""
+    job = tmp_path / "job"
+    job.mkdir()
+    with zipfile.ZipFile(job / "upload.zip", "w") as zf:
+        zf.write(write_xray_dicom(tmp_path / "src" / "x.dcm", "DX"), "x.dcm")
+        zf.writestr(junk, b"\0\x05\x16\x07" + b"\0" * 60)
+    listing = intake.list_candidates(job / "upload.zip", job, 10**9)
+    assert listing["kind"] == "xray" and listing["error"] is None
+    info = intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
+    assert info["kind"] == "xray_2d" and (job / "result" / "xray.png").is_file()
+
+
+def _png_bytes(value: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("L", (16, 12), value).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("members", ["two_png", "dicom_and_jpeg"])
+def test_zip_with_several_images_is_refused_not_rerouted(tmp_path, members):
+    """The multi-image refusal works independently of R1; these keep R1 from regressing it."""
+    job = tmp_path / "job"
+    job.mkdir()
+    with zipfile.ZipFile(job / "upload.zip", "w") as zf:
+        if members == "two_png":
+            zf.writestr("a.png", _png_bytes(10))
+            zf.writestr("b.png", _png_bytes(200))
+        else:
+            zf.write(write_xray_dicom(tmp_path / "src" / "x.dcm", "CR"), "x.dcm")
+            zf.writestr("x.jpg", _thumbnail_jpeg())
+    listing = intake.list_candidates(job / "upload.zip", job, 10**9)
+    assert listing["kind"] == "xray" and listing["error"].startswith("This ZIP holds 2 X-ray images")
+    with pytest.raises(ValueError, match="Upload one X-ray at a time"):
+        intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
+    assert not (job / "result" / "xray.png").exists()
 
 
 @pytest.mark.parametrize("extra_member", [
