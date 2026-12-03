@@ -34,7 +34,7 @@ ct3d = "emgmirror.ctapp.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-emgmirror = ["ctseg/resources/*"]
+emgmirror = ["ctseg/resources/*", "ctapp/xray_regions.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
