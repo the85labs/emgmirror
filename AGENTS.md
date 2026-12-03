@@ -20,6 +20,9 @@ comment on your issue wins over this file.
 2. **Spec.** The issue text is the complete spec. If something is unclear, comment on the issue and wait.
    Never guess at product behaviour or wording.
 3. **Branch.** Use `ann-<n>-<slug>`, cut from the latest `main`. One issue = one branch = one PR.
+   - If several agents run on one machine, give each agent its own git worktree
+     (`git worktree add ../wt-ann-<n> -b ann-<n>-<slug>`).
+   - Never let two agents share a working folder.
    - Touch only the files or area the issue names.
    - No drive-by refactors. Note them in the PR as follow-ups.
 4. **Commits.** Write `Ref ANN-<n>: <what>` and end every commit with a trailer naming the agent, e.g.
