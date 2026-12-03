@@ -36,7 +36,7 @@ Do not put patient scans, model weights, or private evaluation data in Git. Keep
 ## Development checks
 
 ```powershell
-python -m pytest tests\ctseg tests\ctmesh tests\test_ct_dicom.py tests\test_ct_validate.py tests\test_ctapp_modality.py tests\test_ctapp_preview.py tests\test_ctapp_intake_large.py tests\test_ctapp_series.py -q
+python -m pytest tests -q -rs
 cd web\ct-viewer
 npx playwright install chromium
 npm run build
