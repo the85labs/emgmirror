@@ -765,25 +765,38 @@ def _xray_family(ds) -> bool:
 def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
     """The 2D images of an X-ray-only package, or ``None`` when the package is not X-ray-only.
 
-    A package is X-ray-only when it holds no 3D volume file and every DICOM image in it is a radiograph
-    (CR / DX, or mammography / intra-oral, which the handler then refuses with a plain message). PNG and
-    JPEG files count as images. A CT or MR file anywhere makes it a CT/MR package (the existing adapters).
+    A package is X-ray-only when **every** file in it is an X-ray image: a PNG, a JPEG, or a DICOM image
+    (with the standard preamble) that is a radiograph (CR / DX, or mammography / intra-oral, which the
+    handler then refuses with a plain message). Only operating-system metadata (``__MACOSX``, ``._*``,
+    ``.DS_Store``, ``Thumbs.db``, ``desktop.ini``) and a ``DICOMDIR`` index are ignored. Any other file
+    (a CT or MR slice, DICOM without a preamble, a non-image DICOM object, a 3D volume, anything
+    unrecognised) means the package is not X-ray-only, and it goes to the existing CT / MR adapters, which
+    load it or refuse it exactly as before (review finding R1: a CT ZIP with a thumbnail is not an X-ray).
     """
     if not paths or _volume_candidates(paths):
         return None
     images: List[Tuple[Path, str]] = []
     for path in sorted(paths):
+        if _is_os_metadata(path) or path.name.upper() == "DICOMDIR":
+            continue
         kind = _file_kind(path)
         if kind is None:
-            continue
+            return None
         if kind == "dicom":
             ds = _dicom_header(path)
-            if ds is None:
-                continue
-            if not _xray_family(ds):
+            if ds is None or not _xray_family(ds):
                 return None
         images.append((path, kind))
     return images or None
+
+
+_OS_METADATA_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def _is_os_metadata(path: Path) -> bool:
+    """Files that archivers and file browsers add on their own (never patient data a user meant to upload)."""
+    return ("__MACOSX" in path.parts or path.name.startswith("._")
+            or path.name.lower() in _OS_METADATA_NAMES)
 
 
 def _xray_listing(count: int) -> dict:
@@ -812,6 +825,49 @@ def _code_string(value) -> str | None:
             return None
     text = str(value).strip().upper()
     return text if _CS.fullmatch(text) else None
+
+
+_PHOTOMETRIC_TERMS = frozenset({"MONOCHROME1", "MONOCHROME2", "RGB", "PALETTE COLOR", "YBR_FULL", "YBR_FULL_422",
+                                "YBR_PARTIAL_420", "YBR_ICT", "YBR_RCT"})
+_LUT_SHAPE_TERMS = frozenset({"IDENTITY", "INVERSE"})
+_INTENT_TERMS = frozenset({"FOR PRESENTATION", "FOR PROCESSING"})
+# Enumerated values per tag (PS3.3 C.7.6.2 ImageLaterality, C.7.3.1 Laterality).
+_LATERALITY_VALUES = {"ImageLaterality": ("R", "L", "U", "B"), "Laterality": ("R", "L")}
+
+
+def _enumerated(value, allowed: frozenset) -> str | None:
+    """A code string only when it is one of the tag's enumerated / defined terms; ``None`` otherwise."""
+    text = _code_string(value)
+    return text if text in allowed else None
+
+
+def _vocabulary_fields(ds) -> dict:
+    """BodyPartExamined, ViewPosition and the two laterality tags, checked against the region vocabulary.
+
+    Privacy (review finding R2): a value is stored only as its vocabulary term (``xray_regions``, ANN-66);
+    a value that is present but not a known term is stored as ``None`` and listed under ``unrecognised``.
+    The raw tag value never reaches ``intake.json`` or the manifest, so a name typed into one of these
+    tags ("JOHN DOE") is dropped instead of kept."""
+    from emgmirror.ctapp import xray_regions
+
+    def first(value):
+        if value is not None and not isinstance(value, (str, bytes)) and hasattr(value, "__len__"):
+            return value[0] if len(value) else None
+        return value
+
+    out: dict = {}
+    unrecognised: dict = {}
+    raw = {k: first(ds.get(k)) for k in ("BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality")}
+    out["BodyPartExamined"] = xray_regions.known_body_part(raw["BodyPartExamined"])
+    out["ViewPosition"] = xray_regions.known_view_position(raw["ViewPosition"])
+    for key, allowed in _LATERALITY_VALUES.items():
+        side = xray_regions.known_laterality(raw[key])
+        out[key] = side if side in allowed else None
+    for key, value in out.items():
+        if value is None and str(raw[key] if raw[key] is not None else "").strip():
+            unrecognised[key] = True
+    out["unrecognised"] = unrecognised
+    return out
 
 
 def _spacing(ds, keyword: str) -> List[float] | None:
@@ -939,8 +995,8 @@ def _decode_dicom(path: Path) -> dict:
     if frames > 1:
         arr = arr[0]
         warnings.append(XRAY_MULTIFRAME_WARNING)
-    photometric = _code_string(ds.get("PhotometricInterpretation"))
-    shape = _code_string(ds.get("PresentationLUTShape"))
+    photometric = _enumerated(ds.get("PhotometricInterpretation"), _PHOTOMETRIC_TERMS)
+    shape = _enumerated(ds.get("PresentationLUTShape"), _LUT_SHAPE_TERMS)
     samples = int(ds.get("SamplesPerPixel", 1) or 1)
     inverted = False
     if samples > 1 or arr.ndim == 3:
@@ -958,22 +1014,14 @@ def _decode_dicom(path: Path) -> dict:
             unit = 1.0 - unit
         inversion = ("inverted once after windowing (MONOCHROME1 / Presentation LUT Shape INVERSE)" if inverted
                      else "not inverted (MONOCHROME2)")
-    intent = _code_string(ds.get("PresentationIntentType"))
+    intent = _enumerated(ds.get("PresentationIntentType"), _INTENT_TERMS)
     if intent == "FOR PROCESSING" or sop == "1.2.840.10008.5.1.4.1.1.1.1.1":
         warnings.append(XRAY_FOR_PROCESSING_WARNING)
     if _code_string(ds.get("BurnedInAnnotation")) != "NO":
         warnings.append(XRAY_BURNED_IN_WARNING)
-    image_laterality = _code_string(ds.get("ImageLaterality"))
-    laterality = _code_string(ds.get("Laterality"))
-    xray = {
-        "modality": modality,
-        "BodyPartExamined": _code_string(ds.get("BodyPartExamined")),
-        "ViewPosition": _code_string(ds.get("ViewPosition")),
-        "ImageLaterality": image_laterality if image_laterality in ("R", "L", "U", "B") else None,
-        "Laterality": laterality if laterality in ("R", "L") else None,
-        "PixelSpacing": _spacing(ds, "PixelSpacing"),
-        "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing"),
-    }
+    xray = {"modality": modality, **_vocabulary_fields(ds),
+            "PixelSpacing": _spacing(ds, "PixelSpacing"),
+            "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing")}
     display = {
         "photometric_interpretation": photometric,
         "presentation_lut_shape": shape,
@@ -1026,7 +1074,7 @@ def _xray_from_bitmap(path: Path, kind: str) -> dict:
     display = {"photometric_interpretation": None, "presentation_lut_shape": None, "presentation_intent": None,
                "window": window, "inverted": False, "inversion": "not inverted (PNG/JPEG are shown as stored)"}
     xray = {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None, "ImageLaterality": None,
-            "Laterality": None, "PixelSpacing": None, "ImagerPixelSpacing": None}
+            "Laterality": None, "unrecognised": {}, "PixelSpacing": None, "ImagerPixelSpacing": None}
     return {"unit": unit, "xray": xray, "display": display, "warnings": [XRAY_BURNED_IN_WARNING],
             "source_format": kind.upper(), "modality_source": "PNG/JPEG image (no modality recorded; shown as XR)",
             "sop_class": None, "frames": 1}
@@ -1058,6 +1106,31 @@ def _matcher_xray(upload: Path, extracted: List[Path], package_root: Path) -> bo
     if suffix in XRAY_SUFFIXES:
         return True
     return suffix == ".zip" and _xray_images(extracted) is not None
+
+
+def is_xray_upload(upload: Path, job_dir: Path) -> bool:
+    """Whether a job's upload is (or was going to be handled as) a single X-ray.
+
+    Used after a failure, so it never extracts anything: a single ``.dcm`` / PNG / JPEG file counts by its
+    type; a ZIP counts when the job's existing extraction index lists an X-ray-only package, or when its intake
+    record says ``kind: "xray_2d"``."""
+    if upload_suffix(upload.name) in XRAY_SUFFIXES:
+        return True
+    record = job_dir / "intake.json"
+    try:
+        if record.is_file() and json.loads(record.read_text(encoding="utf-8")).get("kind") == XRAY_KIND:
+            return True
+    except (OSError, ValueError):
+        pass
+    index = job_dir / PACKAGE_INDEX
+    if upload_suffix(upload.name) != ".zip" or not index.is_file():
+        return False
+    try:
+        root = job_dir / PACKAGE_DIR
+        paths = [root.joinpath(*PurePosixPath(r).parts) for r in json.loads(index.read_text(encoding="utf-8"))]
+        return all(p.is_file() for p in paths) and _xray_images(paths) is not None
+    except (OSError, ValueError):
+        return False
 
 
 def _handler_xray(

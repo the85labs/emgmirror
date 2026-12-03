@@ -149,18 +149,43 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
 def _finish_xray(job: str, d: Path, t0: float) -> None:
     """Finish an X-ray job (ANN-65): write the ``xray_2d`` manifest next to ``result/xray.png``, then remove the
     original upload and its extracted copy, which may hold identifying DICOM tags or image metadata. Only the
-    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job keeps its upload for retry, under
-    the usual retention policy."""
+    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job loses its upload at once too
+    (:func:`_discard_failed_xray`)."""
     from emgmirror.ctapp.modality import write_xray_result
 
     write_xray_result(job, d)
+    _discard_xray_upload(d)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
+
+
+def _discard_xray_upload(d: Path) -> None:
+    """Remove an X-ray job's original upload and its extracted copy (they may hold identifying tags or metadata)."""
     for up in d.glob("upload.*"):
         up.unlink(missing_ok=True)
     shutil.rmtree(d / "input_package", ignore_errors=True)
     for stale in ("input_package.json", SERIES_FILE):
         (d / stale).unlink(missing_ok=True)
-    _status(d, state="done", step="done", seconds=round(time.time() - t0))
-    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
+
+
+def _discard_failed_xray(job: str, d: Path) -> bool:
+    """After any failure of an X-ray job, delete the raw upload now instead of at the lazy retention cleanup
+    (review finding R5), together with any partial result. The job cannot be retried afterwards: the user
+    uploads the X-ray again. Returns True when the job was an X-ray job."""
+    from emgmirror.ctapp.intake import is_xray_upload
+
+    up = next(d.glob("upload.*"), None)
+    try:
+        xray = up is not None and is_xray_upload(up, d)
+    except Exception:  # noqa: BLE001 - never let the clean-up hide the original failure
+        xray = False
+    if not xray:
+        return False
+    _discard_xray_upload(d)
+    shutil.rmtree(d / "result", ignore_errors=True)
+    _status(d, retryable=False, action="Upload the X-ray again.", upload_deleted=True)
+    _log(job, "x-ray upload deleted after failure")
+    return True
 
 
 def _write_json(f: Path, doc: dict) -> None:
@@ -490,6 +515,7 @@ def _process(job: str) -> None:
         failure = classify_exception(e, job)
         _status(d, state="failed", **failure.status())
         _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
+        _discard_failed_xray(job, d)
 
 
 def _worker() -> None:

@@ -212,7 +212,7 @@ def test_metadata_allowlist_extracted(tmp_path):
     info, job = run_intake(tmp_path, write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX"))
     assert info["xray"] == {
         "modality": "DX", "BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "L",
-        "Laterality": "L", "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
+        "Laterality": "L", "unrecognised": {}, "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
         "rows": ROWS, "columns": COLS,
     }
     on_disk = json.loads((job / "intake.json").read_text())
@@ -228,8 +228,49 @@ def test_free_text_in_code_string_fields_is_dropped(tmp_path):
     info, job = run_intake(tmp_path, up)
     assert info["xray"]["BodyPartExamined"] is None and info["xray"]["ViewPosition"] is None
     assert info["xray"]["ImageLaterality"] is None and info["xray"]["Laterality"] == "L"
+    assert info["xray"]["unrecognised"] == {"BodyPartExamined": True, "ViewPosition": True, "ImageLaterality": True}
     assert info["warnings"] == [intake.XRAY_FOR_PROCESSING_WARNING]
     assert_no_phi(job)
+
+
+# Names that pass a plain code-string check (upper case, letters and spaces, at most 16 characters).
+PLAIN_NAMES = ["JOHN DOE", "RAVI KUMAR"]
+VOCAB_TAGS = ["BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality", "PresentationLUTShape",
+              "PresentationIntentType"]
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("tag", VOCAB_TAGS)
+def test_plain_names_in_vocabulary_tags_never_reach_any_output(jobs, monkeypatch, tag, name):
+    """Review finding R2: values are checked against the vocabulary / enumerated terms, not a regex."""
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    job, d = _xray_job(jobs, lambda d: write_xray_dicom(d / "upload.dcm", "DX", extra={tag: name}))
+    server._process(job)
+    assert json.loads((d / "status.json").read_text())["state"] == "done"
+    for f in ("intake.json", "result/manifest.json"):
+        text = (d / f).read_text()
+        for part in name.split():
+            assert part not in text.upper(), f"{part} in {f}"
+    info = json.loads((d / "intake.json").read_text())
+    if tag in ("BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality"):
+        assert info["xray"][tag] is None and info["xray"]["unrecognised"] == {tag: True}
+    assert_no_phi(d, skip_upload=False, extra=PLAIN_NAMES)
+
+
+@pytest.mark.parametrize("raw,stored", [(" knee joint ", "KNEE JOINT"), ("l-spine", "LSPINE"), ("Skull", "SKULL"),
+                                        ("hand", "HAND")])
+def test_body_part_is_stored_as_the_vocabulary_term(tmp_path, raw, stored):
+    info, _ = run_intake(tmp_path, write_xray_dicom(tmp_path / "j" / "upload.dcm", "CR",
+                                                    extra={"BodyPartExamined": raw}))
+    assert info["xray"]["BodyPartExamined"] == stored and info["xray"]["unrecognised"] == {}
+
+
+def test_laterality_words_are_stored_as_codes(tmp_path):
+    info, _ = run_intake(tmp_path, write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX", extra={
+        "ImageLaterality": "B", "Laterality": "U", "ViewPosition": "LL"}))
+    # Laterality (0020,0060) allows R / L only; U is unrecognised there. ImageLaterality allows B.
+    assert info["xray"]["ImageLaterality"] == "B" and info["xray"]["ViewPosition"] == "LL"
+    assert info["xray"]["Laterality"] is None and info["xray"]["unrecognised"] == {"Laterality": True}
 
 
 def test_invalid_values_are_not_echoed_to_warnings_or_logs(tmp_path, caplog):
@@ -309,7 +350,7 @@ def test_png_text_chunks_are_stripped(tmp_path):
     info, _ = run_intake(tmp_path, job / "upload.png")
     assert info["modality"] == "XR" and info["source_format"] == "PNG"
     assert info["xray"] == {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None,
-                            "ImageLaterality": None, "Laterality": None, "PixelSpacing": None,
+                            "ImageLaterality": None, "Laterality": None, "unrecognised": {}, "PixelSpacing": None,
                             "ImagerPixelSpacing": None, "rows": ROWS, "columns": COLS}
     assert png_chunks(job / "result" / "xray.png") == ["IHDR", "IDAT", "IEND"]
     assert np.array_equal(display(job), np.clip(phantom() / 16, 0, 255).astype(np.uint8))  # 8-bit: shown as is
@@ -368,7 +409,10 @@ def test_zip_with_one_dicom_xray(tmp_path):
     job.mkdir()
     with zipfile.ZipFile(job / "upload.zip", "w") as zf:
         zf.write(src, "ZZPHINAME_QQGIVEN/IMG0001")  # a member name carrying the fake name
-        zf.writestr("README.txt", "export notes")
+        # an index and operating-system metadata are ignored; any other file is not (see the R1 tests below)
+        zf.writestr("DICOMDIR", b"\0" * 128 + b"DICM" + b"\0" * 16)
+        zf.writestr("__MACOSX/ZZPHINAME_QQGIVEN/._IMG0001", b"\0" * 32)
+        zf.writestr(".DS_Store", b"\0" * 32)
     listing = intake.list_candidates(job / "upload.zip", job, 10**9)
     assert listing["kind"] == "xray" and not listing["selectable"] and listing["error"] is None
     assert "ZZPHINAME" not in json.dumps(listing)
@@ -416,6 +460,61 @@ def test_unsupported_inputs_are_refused_plainly(tmp_path, case, message):
     assert "PHI" not in msg and "upload.dcm" not in msg and "upload.png" not in msg
     failure = failures.classify_exception(err.value, "ab" * 12)
     assert failure.error_class == failures.INPUT_REFUSED and failure.retryable is False
+
+
+def _without_preamble(path: Path) -> Path:
+    """Re-save a DICOM file without the 128-byte preamble and ``DICM`` marker (as some old exporters write it)."""
+    ds = pydicom.dcmread(path)
+    ds.preamble = None
+    ds.save_as(path, enforce_file_format=False)
+    assert path.read_bytes()[128:132] != b"DICM"
+    return path
+
+
+def _thumbnail_jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("L", (32, 32), 128).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def test_ct_zip_without_preambles_and_a_thumbnail_is_not_an_xray(tmp_path):
+    """Review finding R1 (reproduction): CT slices without a DICOM preamble plus a thumbnail JPEG used to be
+    routed as an X-ray and show the thumbnail. Now the package goes to the CT / MR adapters, as on main."""
+    job = tmp_path / "job"
+    job.mkdir()
+    with zipfile.ZipFile(job / "upload.zip", "w") as zf:
+        for k in range(3):
+            src = write_xray_dicom(tmp_path / "src" / f"IM{k:04d}", "CT",
+                                   extra={"ImagePositionPatient": [0, 0, float(k)],
+                                          "ImageOrientationPatient": [1, 0, 0, 0, 1, 0]})
+            zf.write(_without_preamble(src), f"series/IM{k:04d}")
+        zf.writestr("series/thumbnail.jpg", _thumbnail_jpeg())
+    listing = intake.list_candidates(job / "upload.zip", job, 10**9)
+    assert listing["kind"] != "xray"
+    with pytest.raises(ValueError) as err:
+        intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
+    assert "X-ray" not in str(err.value)
+    assert not (job / "result" / "xray.png").exists() and not (job / "intake.json").exists()
+
+
+@pytest.mark.parametrize("extra_member", [
+    ("README.txt", b"export notes"),
+    ("viewer/setup.exe", b"MZ" + b"\0" * 64),
+    ("IM_NO_PREAMBLE", None),  # an X-ray DICOM without a preamble is not recognised either
+])
+def test_zip_with_any_unrecognised_file_is_not_an_xray(tmp_path, extra_member):
+    name, data = extra_member
+    job = tmp_path / "job"
+    job.mkdir()
+    with zipfile.ZipFile(job / "upload.zip", "w") as zf:
+        zf.write(write_xray_dicom(tmp_path / "src" / "x.dcm", "DX"), "x.dcm")
+        if data is None:
+            data = _without_preamble(write_xray_dicom(tmp_path / "src" / name, "DX")).read_bytes()
+        zf.writestr(name, data)
+    assert intake.list_candidates(job / "upload.zip", job, 10**9)["kind"] != "xray"
+    with pytest.raises(ValueError):
+        intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
+    assert not (job / "result" / "xray.png").exists()
 
 
 def test_ct_zip_still_goes_to_the_series_adapter(tmp_path):
@@ -501,9 +600,53 @@ def test_server_unreadable_xray_is_input_refused(jobs, monkeypatch, capsys):
     st = json.loads((d / "status.json").read_text())
     assert st["state"] == "failed" and st["error_class"] == "input_refused" and st["retryable"] is False
     assert st["error"] == intake.XRAY_UNREADABLE
-    assert (d / "upload.dcm").exists()  # a failed job keeps its upload under the retention policy
+    # review finding R5: a failed X-ray job deletes its raw upload at once, not at the lazy retention cleanup
+    assert not list(d.glob("upload.*")) and st["upload_deleted"] is True
     out = capsys.readouterr().out
-    assert job in out and "upload" not in out
+    assert job in out and "upload.dcm" not in out
+
+
+def _several_xrays_zip(d: Path) -> None:
+    with zipfile.ZipFile(d / "upload.zip", "w") as zf:
+        for k in range(2):
+            zf.write(write_xray_dicom(d.parent / f"src-{k}.dcm", "DX"), f"ZZPHINAME_QQGIVEN/x{k}.dcm")
+
+
+@pytest.mark.parametrize("writer", [
+    _several_xrays_zip,  # refused by the X-ray adapter (input_refused)
+    lambda d: write_xray_dicom(d / "upload.dcm", "DX"),  # fails later, on the server side (internal)
+])
+def test_failed_xray_job_deletes_the_raw_upload_now(jobs, monkeypatch, writer):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(modality, "write_xray_result", boom)  # only used by the single-file case
+    job, d = _xray_job(jobs, writer)
+    server._process(job)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and st["retryable"] is False and st["upload_deleted"] is True
+    assert st["action"] == "Upload the X-ray again."
+    assert not list(d.glob("upload.*")) and not (d / "input_package").exists()
+    assert not (d / "input_package.json").exists() and not (d / "result").exists()
+    assert_no_phi(d, skip_upload=False)
+    # a retry cannot bring it back: the upload is gone
+    assert TestClient(server.app).post(f"/api/jobs/{job}/retry").status_code == 409
+
+
+def test_failed_ct_job_keeps_its_upload_for_retry(jobs, monkeypatch):
+    job = "ef" * 12
+    d = jobs / job
+    d.mkdir()
+    (d / "upload.nii.gz").write_bytes(b"not a volume")
+    server._status(d, state="queued", step="received", modality_hint=None, created=0)
+    server._process(job)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and "upload_deleted" not in st
+    assert (d / "upload.nii.gz").exists()
 
 
 def test_server_logs_carry_no_phi(jobs, monkeypatch, capsys):
