@@ -8,6 +8,10 @@ import type { MeshSourceKind } from '../lib/manifest'
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const fmt1 = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })
 
+// reference results: the demo ships the dataset's own surfaces; `npm run sample` meshes the dataset's reference masks
+const REFERENCE_SHAPES =
+  "The 3D shapes come from a public reference dataset's labels or surfaces, not from this app's automatic segmentation of an uploaded scan, and can contain errors."
+
 const COPY_NOTICE = {
   pipeline:
     'Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from a CT scan and can contain errors. Measurements are approximate.',
@@ -26,13 +30,13 @@ export const COPY = {
     kind === 'pipeline'
       ? COPY_NOTICE.pipeline
       : kind === 'reference'
-        ? 'Not for diagnosis, treatment or surgical planning. The 3D shapes come from a public reference dataset, not from automatic processing in this app, and can contain errors. Measurements are approximate.'
+        ? `Not for diagnosis, treatment or surgical planning. ${REFERENCE_SHAPES} Measurements are approximate.`
         : 'Not for diagnosis, treatment or surgical planning. The 3D shapes can contain errors. Measurements are approximate.',
   noticeInvestigationalFor: (kind: MeshSourceKind) =>
     kind === 'pipeline'
       ? COPY_NOTICE.pipelineInvestigational
       : kind === 'reference'
-        ? 'The 3D shapes come from a public reference dataset, not from automatic processing in this app, and can contain errors. Use them only with the CT images. Measurements are approximate.'
+        ? `${REFERENCE_SHAPES} Use them only with the CT images. Measurements are approximate.`
         : 'The 3D shapes can contain errors. Use them only with the CT images. Measurements are approximate.',
   sourceLine: (dataset: string, subject: string) => `Sample data: ${dataset}${subject ? `, case ${subject}` : ''}.`,
   loadedIn: (ms: number, tris: number) => `Model ready in ${(ms / 1000).toFixed(1)} s · ${Math.round(tris / 1000)}k triangles.`,
@@ -130,7 +134,8 @@ export const COPY = {
   volumeSourceSample: 'Rendered directly from the scan',
   volumeSourceNote: 'Brightness shows tissue density only. Nothing has been identified or labelled in this view.',
   volumeShow: 'Show',
-  volumeMetalNote: 'Metal / hardware shows only very dense material, such as metal implants. It stays empty when the scan has none.',
+  volumeMetalNote:
+    'Metal / hardware shows only very dense material. An empty metal view does not mean there is no metal or implant; check the CT slices.',
   volumeCanvasLabel:
     '3D rendering of the scan volume. Drag to rotate, scroll to zoom. Use the View from buttons for standard views.',
   volumeHint: 'Drag to rotate, scroll to zoom.',

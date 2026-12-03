@@ -187,6 +187,7 @@ test('demo: metal preset in both views, whole skeleton framed, reference-data fo
   const notice = page.getByTestId('notice')
   await expect(notice).toHaveAttribute('data-source', 'reference', { timeout: 60_000 })
   await expect(notice).toContainText('public reference dataset')
+  await expect(notice).toContainText("not from this app's automatic segmentation of an uploaded scan")
   await expect(notice).not.toContainText('generated automatically')
 
   await page.getByRole('tab', { name: '3D volume' }).click()
@@ -210,7 +211,12 @@ test('demo: metal preset in both views, whole skeleton framed, reference-data fo
     const g = await frame(page)
     return g && [g.calMin, g.calMax]
   }).toEqual([2000, 3200])
-  await expect(page.getByTestId('volume-metal-note')).toBeVisible()
+  const metalNote = page.getByTestId('volume-metal-note')
+  await expect(metalNote).toBeVisible()
+  // an empty render must not read as "no metal": the thresholded display copy can miss thin hardware
+  await expect(metalNote).toContainText('does not mean there is no metal or implant')
+  await expect(metalNote).toContainText('check the CT slices')
+  await expect(metalNote).not.toContainText(/stays empty when/i)
   await page.waitForTimeout(1500)
   await page.screenshot({ path: path.join(SHOTS, 'demo_volume_metal.png') })
 
