@@ -119,6 +119,41 @@ def _term_index() -> tuple[dict[str, str], dict[str, str], dict[str, list[str]],
     return defined, variants, ambiguous, out_of_mvp, snomed
 
 
+@lru_cache(maxsize=1)
+def _canonical_terms() -> dict[str, str]:
+    """Normalised key -> the term as spelled in the vocabulary file, for every BodyPartExamined term it lists
+    (Defined Terms, synonyms, ambiguous and out-of-MVP terms). Used so that nothing read from a file is ever
+    echoed: only vocabulary spellings leave this module."""
+    v = vocabulary()
+    out: dict[str, str] = {}
+    for r in v["regions"]:
+        for t in (*r["dicom_body_part"], *r["synonyms"]):
+            out.setdefault(normalise(t), t)
+    for t in (*v["ambiguous_terms"], *v["out_of_mvp_terms"]):
+        out.setdefault(normalise(t), t)
+    return out
+
+
+def known_body_part(value: Any) -> str | None:
+    """The vocabulary spelling of a BodyPartExamined value, or None when the value is not a vocabulary term.
+
+    The X-ray intake (ANN-65) stores only this, never the raw tag value, so a name or other free text typed
+    into the tag cannot reach ``intake.json`` or the manifest."""
+    key = normalise(value)
+    return _canonical_terms().get(key) if key else None
+
+
+def known_view_position(value: Any) -> str | None:
+    """The normalised ViewPosition term (a key of the view table, e.g. "AP", "LL", "RAO"), or None."""
+    key = normalise(value)
+    return key if key in _VIEW_MAP else None
+
+
+def known_laterality(value: Any) -> str | None:
+    """"L", "R", "B" or "U" for a recognised laterality value, or None."""
+    return _SIDE_MAP.get(normalise(value))
+
+
 def bones(region_id: str, side: str | None, *, include_dimmed: bool = True) -> list[str]:
     """Reference-model structure ids to highlight for a region and resolved side.
 
@@ -151,39 +186,44 @@ def _expand(region: dict, key: str, side: str | None, include_dimmed: bool) -> l
 
 
 def _resolve_region(metadata: dict, reasons: list[str]) -> tuple[str | None, str | None, list[str], bool, bool]:
-    """-> (region, source, candidates, out_of_mvp, exact_defined_term)."""
+    """-> (region, source, candidates, out_of_mvp, exact_defined_term).
+
+    ``reasons`` never quote a value read from the file: only vocabulary spellings (``_canonical_terms``) and
+    tag keywords. A misused tag can hold a name, and reasons are shown to users."""
     defined, variants, ambiguous, out_of_mvp, snomed = _term_index()
+    term = _canonical_terms()
 
     # AnatomicRegionSequence (0008,2218) takes priority when present (spike section 3).
+    # NOT USED IN PRODUCTION: the ANN-65 intake does not keep this sequence (privacy allowlist), so this path
+    # only fires for callers that pass it explicitly (tests). Keep it that way unless the codes are filtered.
     seq = metadata.get("AnatomicRegionSequence") or []
     if isinstance(seq, dict):
         seq = [seq]
     for item in seq if isinstance(seq, (list, tuple)) else []:
         code = normalise(item.get("CodeValue") if isinstance(item, dict) else None)
         if code and code in snomed:
-            reasons.append(f"Region from AnatomicRegionSequence code {item.get('CodeValue')}.")
+            reasons.append("Region from an AnatomicRegionSequence code in the vocabulary.")
             return snomed[code], "AnatomicRegionSequence", [], False, True
         if code:
-            reasons.append(f"AnatomicRegionSequence code {item.get('CodeValue')!r} is not in the vocabulary.")
+            reasons.append("An AnatomicRegionSequence code is not in the vocabulary; it was ignored.")
 
-    raw = metadata.get("BodyPartExamined")
-    key = normalise(raw)
+    key = normalise(metadata.get("BodyPartExamined"))
     if not key:
         reasons.append("BodyPartExamined is missing; the body area must be chosen.")
         return None, None, [], False, False
     if key in defined:
         return defined[key], "BodyPartExamined", [], False, True
     if key in variants:
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} matched as a variant of a DICOM term.")
+        reasons.append(f"BodyPartExamined matched {term[key]!r}, a variant of a DICOM term.")
         return variants[key], "BodyPartExamined", [], False, False
     if key in ambiguous:
         cands = list(ambiguous[key])
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} is ambiguous; the body area must be chosen.")
+        reasons.append(f"BodyPartExamined {term[key]!r} is ambiguous; the body area must be chosen.")
         return None, None, cands, False, False
     if key in out_of_mvp:
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} is not supported on the reference body yet.")
+        reasons.append(f"BodyPartExamined {term[key]!r} is not supported on the reference body yet.")
         return None, None, [], True, False
-    reasons.append(f"BodyPartExamined {str(raw).strip()!r} is not recognised; the body area must be chosen.")
+    reasons.append("BodyPartExamined is not recognised; the body area must be chosen.")
     return None, None, [], False, False
 
 
@@ -195,7 +235,7 @@ def _resolve_view(metadata: dict, reasons: list[str]) -> tuple[str, str | None]:
         return "unknown", None
     if key in _VIEW_MAP:
         return _VIEW_MAP[key], "ViewPosition"
-    reasons.append(f"ViewPosition {str(raw).strip()!r} is not AP, PA, lateral or oblique; view unknown.")
+    reasons.append("ViewPosition is not AP, PA, lateral or oblique; view unknown.")
     return "unknown", None
 
 
@@ -206,7 +246,7 @@ def _read_side(metadata: dict, tag: str, reasons: list[str]) -> str | None:
         return None
     if key in _SIDE_MAP:
         return _SIDE_MAP[key]
-    reasons.append(f"{tag} {str(raw).strip()!r} is not a laterality value; ignored.")
+    reasons.append(f"{tag} is not a laterality value; ignored.")
     return None
 
 
@@ -233,7 +273,11 @@ def _resolve_side(metadata: dict, policy: str | None, reasons: list[str]) -> tup
 
 
 def _suggest(metadata: dict) -> dict:
-    """Region / view / side hints from free-text descriptions. Never used as resolved values."""
+    """Region / view / side hints from free-text descriptions. Never used as resolved values.
+
+    NOT USED IN PRODUCTION: the ANN-65 intake never keeps SeriesDescription / ProtocolName / StudyDescription
+    (free text can hold names), so ``suggested`` is all None for real uploads. Do not add those tags to the
+    intake allowlist without a vocabulary filter."""
     defined, variants, *_ = _term_index()
     terms = {**variants, **defined}
     region_hits: list[str] = []

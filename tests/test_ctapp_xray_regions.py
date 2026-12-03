@@ -369,3 +369,50 @@ def test_result_contract_and_purity():
     assert r["side"] in (*xr.SIDES, None)
     json.dumps(r)
     assert resolve(md) == r
+
+
+# ---------------------------------------------------------------- privacy (R4): reasons never echo file values
+
+NAMES = ("JOHN DOE", "RAVI KUMAR", "Doe^John", "ZZPHINAME")
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("tag", ["BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality"])
+def test_reasons_never_echo_raw_tag_values(tag, name):
+    md = {"BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "L", tag: name}
+    r = resolve(md)
+    text = json.dumps(r)
+    assert name.upper() not in text.upper()
+    for part in name.replace("^", " ").split():
+        assert part.upper() not in text.upper()
+
+
+def test_reasons_never_echo_unknown_anatomic_region_codes():
+    r = resolve({"AnatomicRegionSequence": [{"CodeValue": "JOHNDOE42"}], "BodyPartExamined": "KNEE"})
+    assert "JOHNDOE42" not in json.dumps(r)
+    assert any("not in the vocabulary" in s for s in r["reasons"])
+
+
+def test_variant_reasons_quote_the_vocabulary_spelling():
+    r = resolve({"BodyPartExamined": " knee joint "})
+    assert r["region"] == "knee"
+    assert any("'KNEE JOINT'" in s for s in r["reasons"]), r["reasons"]
+    assert not any("knee joint" in s for s in r["reasons"])
+
+
+@pytest.mark.parametrize("raw, term", [
+    ("knee", "KNEE"), (" l-spine", "LSPINE"), ("Knee Joint", "KNEE JOINT"), ("upper limb", "UPPER LIMB"),
+    ("skull", "SKULL"), ("JOHN DOE", None), ("RAVI KUMAR", None), ("", None), (None, None), (["HIP", "X"], "HIP"),
+])
+def test_known_body_part_returns_only_vocabulary_spellings(raw, term):
+    assert xr.known_body_part(raw) == term
+
+
+@pytest.mark.parametrize("raw, term", [("AP", "AP"), ("ll", "LL"), ("R-A-O", "RAO"), ("JOHN DOE", None), (None, None)])
+def test_known_view_position(raw, term):
+    assert xr.known_view_position(raw) == term
+
+
+@pytest.mark.parametrize("raw, side", [("L", "L"), ("right", "R"), ("U", "U"), ("B", "B"), ("JOHN", None), (None, None)])
+def test_known_laterality(raw, side):
+    assert xr.known_laterality(raw) == side
