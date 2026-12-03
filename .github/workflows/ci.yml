@@ -32,7 +32,7 @@ jobs:
           python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py
           tests/test_ct_validate.py tests/test_ctapp_modality.py
           tests/test_ctapp_preview.py tests/test_ctapp_intake_large.py
-          tests/test_ctapp_series.py -q
+          tests/test_ctapp_series.py tests/test_ctapp_xray_regions.py -q
 
   viewer:
     name: viewer
