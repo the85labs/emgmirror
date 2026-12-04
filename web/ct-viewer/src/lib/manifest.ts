@@ -187,6 +187,9 @@ export interface JobStatus {
   step: string
   error?: string
   error_class?: ErrorClass
+  /** Stable reason for X-ray failures (ANN-67 X3b, additive): `xray_one_at_a_time`, `xray_unreadable`, `xray_volume`.
+   * The viewer shows its own copy for known codes (`ERROR_COPY` in src/xray/copy.ts). */
+  error_code?: string
   /** suggested next step, e.g. "Retry later, or upload a smaller series." */
   action?: string | null
   /** false when retrying the same upload gives the same answer (refused input) */
