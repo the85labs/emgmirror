@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { join, type Manifest } from '../lib/manifest'
 import { isXrayReference, type XrayImage, type XrayReferenceManifest } from './contract'
 import ConfirmForm from './ConfirmForm'
-import SkeletonView, { type XrayMode } from './SkeletonView'
+import type { XrayMode } from './SkeletonView'
+// three.js stays out of the entry bundle: the skeleton view is its own chunk
+const SkeletonView = lazy(() => import('./SkeletonView'))
 import XrayLabels from './XrayLabels'
+import SkeletonChange from './SkeletonChange'
 import AboutModel from './AboutModel'
 
 /**
@@ -22,12 +25,26 @@ export default function XrayResult({ base, manifest }: { base: string; manifest:
   return <LegacyXray base={base} manifest={manifest} />
 }
 
+const MODES: { id: XrayMode; label: string }[] = [
+  { id: 'on_body', label: 'On body' },
+  { id: 'side_by_side', label: 'Side by side' },
+  { id: 'xray_only', label: 'X-ray only' },
+]
+
 function XrayReference({ base, manifest }: { base: string; manifest: XrayReferenceManifest }) {
   const job = new URLSearchParams(location.search).get('job') ?? ''
+  // MVP: one image per upload, so only images[0] is ever shown (no picker)
   const [image, setImage] = useState<XrayImage>(manifest.images[0])
-  const [mode] = useState<XrayMode>('on_body')
+  const placement = image.highlight?.placement ?? 'side_by_side'
+  const [mode, setMode] = useState<XrayMode>(placement === 'on_body' ? 'on_body' : 'side_by_side')
   const [aboutOpen, setAboutOpen] = useState(false)
   const locked = image.confirmed === null // AC A5: no 3D view before Confirm
+
+  // C3 / E2: Oblique, Other and "not on the body" have no plane on the body
+  useEffect(() => {
+    if (placement !== 'on_body' && mode === 'on_body') setMode('side_by_side')
+  }, [placement, mode])
+
   return (
     <div className="xray-result xray-reference" data-testid="xray-reference" data-locked={locked ? 'true' : 'false'}>
       <main id="main">
@@ -35,8 +52,38 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
           <ConfirmForm job={job} manifest={manifest} image={image} onConfirmed={setImage} />
         ) : (
           <>
-            <SkeletonView base={base} manifest={manifest} image={image} mode={mode} />
-            <XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />
+            <div className="xray-shell-bar">
+              <div className="xray-modes" role="radiogroup" aria-label="Display">
+                {MODES.map((m) => {
+                  const off = m.id === 'on_body' && placement !== 'on_body'
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      className="xray-btn"
+                      aria-checked={mode === m.id}
+                      disabled={off}
+                      title={off ? 'This X-ray is shown next to the skeleton, not on it.' : undefined}
+                      data-testid={`xray-mode-${m.id}`}
+                      onClick={() => setMode(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <SkeletonChange job={job} manifest={manifest} image={image} onChange={setImage} />
+            </div>
+            <Suspense fallback={<XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />}>
+              <SkeletonView
+                base={base}
+                manifest={manifest}
+                image={image}
+                mode={mode}
+                labels={<XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />}
+              />
+            </Suspense>
             <AboutModel manifest={manifest} image={image} open={aboutOpen} onClose={() => setAboutOpen(false)} />
           </>
         )}

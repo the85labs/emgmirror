@@ -1,1 +1,66 @@
-/* ANN-67 X5 owns this file. Scoped styles for src/xray (skeleton). Do not edit src/styles.css (X4 only). */
+/* ANN-67 X5 owns this file. Scoped styles for src/xray (shell bar + skeleton view). Do not edit src/styles.css (X4 only). */
+
+.xray-reference main { align-items: stretch; padding: 0 12px 16px; gap: 10px; }
+
+.xray-btn {
+  font: inherit; font-size: 13px; line-height: 1; padding: 8px 11px; min-height: 34px;
+  border-radius: 8px; border: 1px solid #3a4658; background: #121a26; color: #e8eef7; cursor: pointer;
+  text-decoration: none; display: inline-flex; align-items: center;
+}
+.xray-btn:hover:not(:disabled) { border-color: #6f8db8; }
+.xray-btn[aria-pressed='true'], .xray-btn[aria-checked='true'] { background: #e8eef7; color: #0b1220; border-color: #e8eef7; font-weight: 700; }
+.xray-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.xray-btn:focus-visible, .xray-skeleton :focus-visible { outline: 3px solid #7eb0ff; outline-offset: 2px; }
+
+/* shell bar: display modes + change area/side */
+.xray-shell-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding-top: 10px; }
+.xray-modes { display: flex; gap: 6px; flex-wrap: wrap; }
+.xray-change { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
+.xray-change-region { display: flex; gap: 6px; align-items: center; }
+.xray-change select { font: inherit; padding: 7px 8px; border-radius: 8px; border: 1px solid #3a4658; background: #121a26; color: #e8eef7; }
+.xray-change-side { display: flex; gap: 4px; }
+.xray-change-hint { margin: 0; color: #ffd98a; font-weight: 600; }
+.xray-error { color: #ffb3b3; }
+
+/* views: 3D stage and the 2D panel; labels sit at the top-left of the first view (D1) */
+.xray-skeleton { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.xray-views { position: relative; display: flex; gap: 10px; min-height: min(72vh, 760px); }
+.xray-stage { position: relative; flex: 1 1 60%; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.xray-stage[hidden] { display: none; }
+.xray-canvas { position: relative; flex: 1; min-height: 360px; border-radius: 12px; overflow: hidden; background: #04070c; }
+.xray-canvas canvas { display: block; }
+.xray-skeleton[data-mode='side_by_side'] .xray-stage { flex-basis: 55%; }
+.xray-panel { flex: 1 1 45%; min-width: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: #000; border-radius: 12px; padding: 10px; }
+.xray-skeleton[data-mode='xray_only'] .xray-panel { flex-basis: 100%; padding-top: 64px; }
+.xray-panel img { width: auto; max-width: 100%; max-height: min(68vh, 900px); object-fit: fill; background: #000; image-rendering: auto; }
+.xray-labels-slot { position: absolute; top: 10px; left: 10px; z-index: 3; max-width: min(46%, 420px); pointer-events: none; }
+.xray-labels-slot > * { pointer-events: auto; }
+
+/* D3: caption anchored above the plane (positioned every frame) */
+.xray-plane-caption { margin: 0; font-size: 13px; color: #dfe8f5; }
+.xray-plane-caption-3d {
+  position: absolute; left: 0; top: 0; z-index: 2; white-space: nowrap; pointer-events: none;
+  padding: 3px 8px; border-radius: 6px; background: rgba(4, 7, 12, 0.78);
+}
+.xray-status { position: absolute; inset: auto 0 45% 0; margin: 0; text-align: center; color: #aebbd0; font-size: 14px; }
+.xray-not-placed { margin: 0; padding: 8px 12px; border-radius: 10px; background: rgba(126, 176, 255, 0.1); border: 1px solid #3a4f70; color: #dfe8f5; font-size: 13px; }
+.xray-orient, .xray-measure-unused { display: none; }
+
+/* controls: camera, skeleton, opacity, brightness/contrast (display only), flip, original */
+.xray-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 13px; color: #dfe8f5; }
+.xray-control-group { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.xray-check, .xray-range { display: inline-flex; gap: 6px; align-items: center; }
+.xray-range input { width: 110px; accent-color: #7eb0ff; }
+.xray-orientation span { color: #ffd98a; font-weight: 600; margin-right: 4px; }
+.xray-original { margin-left: auto; }
+
+/* C7: at phone width the views stack vertically */
+@media (max-width: 720px) {
+  .xray-views { flex-direction: column; min-height: 0; }
+  .xray-stage, .xray-panel { flex-basis: auto; }
+  .xray-canvas { min-height: 52vh; }
+  .xray-skeleton[data-mode='xray_only'] .xray-panel { padding-top: 96px; }
+  .xray-labels-slot { max-width: calc(100% - 20px); }
+  .xray-original { margin-left: 0; }
+  .xray-range input { width: 96px; }
+}

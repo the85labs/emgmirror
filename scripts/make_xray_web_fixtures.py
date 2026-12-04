@@ -96,6 +96,44 @@ def fixtures() -> dict[str, dict]:
         "knee_ap.json": manifest([knee_ap]),
         "knee_ap_unconfirmed.json": manifest([knee_ap_unconfirmed]),
         "knee_lat_side_conflict.json": manifest([knee_lat_conflict]),
+        **x5_fixtures(),
+    }
+
+
+def x5_confirmed(region: str | None, view: str, side: str | None, *, orientation=None, dims=(1024, 832),
+                 out_of_mvp: bool = False) -> dict:
+    """X5 (swe-2): a confirmed single image, chosen by the user (no tags), for the skeleton-view tests."""
+    user = {"region": "user", "view": "user", "side": "user" if side else None}
+    on_body = region is not None and view in ("AP", "PA", "LAT")
+    warnings = [] if orientation else [{"code": "orientation_not_verified", "text": "Orientation not verified."}]
+    if region == "elbow":
+        warnings.append({"code": "elbow_partial",
+                         "text": "The reference model's elbow joint is incomplete. The highlighted area is approximate."})
+    return image(
+        dimensions={"rows": dims[0], "columns": dims[1]},
+        patient_orientation=orientation,
+        warnings=warnings,
+        prefill={"region": None, "view": "unknown", "side": None, "confidence": "none", "needs_confirmation": True,
+                 "reasons": [], "candidates": [], "out_of_mvp": out_of_mvp, "laterality": None,
+                 "suggested": dict(NO_SUGGESTION), "source": dict(NO_SUGGESTION)},
+        confirmed={"region": region, "view": view, "side": side,
+                   "placement": "on_body" if on_body else "side_by_side", "region_source": "user",
+                   "overrides": [], "at": "2026-12-04T09:00:00Z", "revision": 1},
+        highlight=highlight(region, side, view, user),
+    )
+
+
+def x5_fixtures() -> dict[str, dict]:
+    return {
+        # C2: lateral on the confirmed side, with and without PatientOrientation
+        "x5_knee_lat_left_oriented.json": manifest([x5_confirmed("knee", "LAT", "L", orientation=["A", "F"])]),
+        "x5_knee_lat_left_unoriented.json": manifest([x5_confirmed("knee", "LAT", "L")]),
+        # C3: oblique = side by side only, region still highlighted
+        "x5_knee_obl_right.json": manifest([x5_confirmed("knee", "OBL", "R")]),
+        # E2 (X5 part): not on the body = side by side, nothing highlighted
+        "x5_out_of_mvp.json": manifest([x5_confirmed(None, "AP", None, out_of_mvp=True)]),
+        # C4: a landscape image (aspect 1500 / 900) on a midline region
+        "x5_chest_pa_wide.json": manifest([x5_confirmed("chest", "PA", None, orientation=["L", "F"], dims=(900, 1500))]),
     }
 
 

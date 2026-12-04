@@ -58,6 +58,67 @@ export interface EngineQuality {
 
 const FAR = 1e3
 
+/** ANN-67 X5: an X-ray image placed on the reference skeleton (see ModelEngine.setXrayPlane). */
+export interface XrayPlaneSpec {
+  texture: THREE.Texture
+  center: THREE.Vector3
+  /** unit vector: image left -> right */
+  uAxis: THREE.Vector3
+  /** unit vector: image bottom -> top */
+  vAxis: THREE.Vector3
+  width: number
+  height: number
+  mirrored: boolean
+  opacity: number
+  /** CSS-filter semantics: brightness multiplies, contrast scales around mid-grey */
+  brightness: number
+  contrast: number
+}
+
+/**
+ * The output pass tone-maps (ACES) and sRGB-encodes everything in the main target. An X-ray must reach the screen
+ * with its own grey values, so the plane writes the INVERSE of that curve: after the output pass, a texel of
+ * value g is displayed as g (contrast/brightness aside). Premultiplied alpha, as the peel composite expects.
+ */
+function xrayPlaneMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tImage: { value: null },
+      uMirror: { value: 0 },
+      uOpacity: { value: 1 },
+      uBrightness: { value: 1 },
+      uContrast: { value: 1 },
+    },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+uniform sampler2D tImage; uniform float uMirror; uniform float uOpacity; uniform float uBrightness; uniform float uContrast;
+varying vec2 vUv;
+float toLinear(float c){ return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float invAces(float y){
+  y = clamp(y, 0.0, 0.999);
+  float a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
+  return (-b + sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
+}
+void main(){
+  if (!gl_FrontFacing) { gl_FragColor = vec4(vec3(0.03, 0.04, 0.06) * uOpacity, uOpacity); return; }
+  vec2 uv = vec2(uMirror > 0.5 ? 1.0 - vUv.x : vUv.x, vUv.y);
+  float g = texture2D(tImage, uv).r;
+  g = clamp((g * uBrightness - 0.5) * uContrast + 0.5, 0.0, 1.0);
+  float x = invAces(toLinear(g)) / 0.85;
+  gl_FragColor = vec4(vec3(x) * uOpacity, uOpacity);
+}`,
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+  })
+}
+
 export class ModelEngine {
   readonly renderer: THREE.WebGLRenderer
   readonly camera: THREE.PerspectiveCamera
@@ -102,6 +163,11 @@ export class ModelEngine {
   hovered = -1
   isolated = -1
   aoEnabled = true
+  // ANN-67 X5 (additive, off by default): accented region bones and the X-ray image plane
+  regionSet: Set<number> = new Set()
+  readonly regionAccent = new THREE.Color('#ff7a1a')
+  private xrayScene = new THREE.Scene()
+  private xrayMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null = null
 
   constructor(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, quality: EngineQuality) {
     this.renderer = renderer
@@ -477,7 +543,19 @@ void main(){
       const op = this.effectiveOpacity(it)
       if (op <= 0.001) continue
       const highlight = it.index === this.selected || it.index === this.hovered
+      const accent = this.regionSet.has(it.index)
       for (const m of [it.surface, it.peel]) {
+        if (accent) {
+          // ANN-67: region bones in the accent colour (base colour kept so it can be restored)
+          m.userData.baseColor ??= m.color.clone()
+          m.color.copy(this.regionAccent)
+          m.emissive.copy(this.regionAccent).multiplyScalar(0.35)
+          continue
+        }
+        if (m.userData.baseColor) {
+          m.color.copy(m.userData.baseColor as THREE.Color)
+          delete m.userData.baseColor
+        }
         m.emissive.setRGB(highlight ? 0.08 : 0, highlight ? 0.07 : 0, highlight ? 0.04 : 0)
       }
       if (op >= 0.999) {
@@ -568,6 +646,12 @@ void main(){
       }
     }
 
+    // 4b. ANN-67 X-ray image plane: depth-tested against the opaque bones, drawn over the translucent ones
+    if (this.xrayMesh?.visible) {
+      r.setRenderTarget(this.rtMain)
+      r.render(this.xrayScene, cam)
+    }
+
     // 5. to screen
     r.setRenderTarget(null)
     this.outputMat.uniforms.tColor.value = this.rtMain.texture
@@ -626,6 +710,38 @@ void main(){
     return hit ? hit.point.clone() : null
   }
 
+  /**
+   * ANN-67: show the X-ray image on a plane (glTF metres), or remove it with null. `uAxis` is the image's
+   * left-to-right direction and `vAxis` its bottom-to-top direction in world space; the front face points along
+   * u × v. The back face shows a plain panel, never a mirrored image. Display edits (brightness, contrast,
+   * opacity) are shader uniforms only: the image itself is never changed.
+   */
+  setXrayPlane(p: XrayPlaneSpec | null) {
+    if (!p) {
+      if (this.xrayMesh) this.xrayMesh.visible = false
+      return
+    }
+    if (!this.xrayMesh) {
+      this.xrayMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), xrayPlaneMaterial())
+      this.xrayMesh.matrixAutoUpdate = false
+      this.xrayMesh.frustumCulled = false
+      this.xrayMesh.name = 'xray-plane'
+      this.xrayScene.add(this.xrayMesh)
+    }
+    const n = new THREE.Vector3().crossVectors(p.uAxis, p.vAxis).normalize()
+    const m = new THREE.Matrix4().makeBasis(p.uAxis.clone().multiplyScalar(p.width), p.vAxis.clone().multiplyScalar(p.height), n)
+    m.setPosition(p.center)
+    this.xrayMesh.matrix.copy(m)
+    this.xrayMesh.matrixWorld.copy(m)
+    const u = this.xrayMesh.material.uniforms
+    u.tImage.value = p.texture
+    u.uMirror.value = p.mirrored ? 1 : 0
+    u.uOpacity.value = p.opacity
+    u.uBrightness.value = p.brightness
+    u.uContrast.value = p.contrast
+    this.xrayMesh.visible = p.opacity > 0.001
+  }
+
   /** GPU pick: index of the structure under a canvas pixel, or -1. */
   pick(x: number, y: number): number {
     const r = this.renderer
@@ -652,6 +768,10 @@ void main(){
     this.envTex.dispose()
     this.pmrem.dispose()
     this.ct.uVolume.value?.dispose()
+    if (this.xrayMesh) {
+      this.xrayMesh.geometry.dispose()
+      this.xrayMesh.material.dispose()
+    }
     for (const it of this.items) {
       it.surface.dispose()
       it.peel.dispose()
