@@ -98,7 +98,7 @@ export interface SeriesCandidate {
 }
 
 export interface SeriesListing {
-  kind: 'dicom' | 'volumes' | 'volume'
+  kind: 'dicom' | 'volumes' | 'volume' | 'xray'
   /** more than one usable candidate: the user may choose */
   selectable: boolean
   default: string | null
@@ -252,6 +252,9 @@ export default function UploadHome() {
       job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
       // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
       const listing = /\.zip$/i.test(name) ? await loadSeries(job) : null
+      // an X-ray ZIP the server already says it cannot take (e.g. several images, E11): never start it.
+      // X3b answers 422 with a code instead; this covers servers that report it in the listing.
+      if (listing?.kind === 'xray' && listing.error && !listing.candidates.some((c) => c.usable)) throw new UploadRefused(listing.error)
       if (listing?.selectable) {
         const usable = listing.candidates.filter((c) => c.usable && c.id !== null)
         setPhase({ kind: 'choosing', job, listing, choice: listing.default ?? usable[0]?.id ?? '', starting: false })

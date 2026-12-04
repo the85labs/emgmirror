@@ -192,6 +192,18 @@ test('e11_multi_upload: a 422 xray_one_at_a_time at /series shows the copy, star
   expect(calls).not.toContain(`POST /api/jobs/${JOB}/start`)
 })
 
+test('e11_multi_upload: an X-ray listing that refuses the ZIP is never started and the job is deleted', async ({ page }) => {
+  const error = 'This ZIP holds 3 X-ray images. Upload one X-ray at a time, as a single DICOM file, PNG or JPEG.'
+  const calls = await stubUploadApi(page, {
+    status: 200,
+    json: { kind: 'xray', selectable: false, default: null, error, candidates: [{ id: null, name: 'X-ray image', usable: false, default: false, problems: [error] }] },
+  })
+  await pickFiles(page, [{ name: 'xrays.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'latin1') }])
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(error)
+  await expect.poll(() => calls).toContain(`DELETE /api/jobs/${JOB}`)
+  expect(calls).not.toContain(`POST /api/jobs/${JOB}/start`)
+})
+
 test('e11_multi_upload: an older server 422 without a code still shows its own message', async ({ page }) => {
   await stubUploadApi(page, { status: 422, json: { detail: 'This ZIP holds 2 X-ray images. Upload one X-ray at a time, as a single DICOM file, PNG or JPEG.' } })
   await pickFiles(page, [{ name: 'xrays.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'latin1') }])
