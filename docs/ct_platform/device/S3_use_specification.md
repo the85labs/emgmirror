@@ -51,6 +51,19 @@ The user opens a result (one CT study and its models). The 3D view and CT slices
 | T10 | Rotate, zoom, cut, isolate a structure | yes | 3D toolbar, keyboard, touch |
 | T11 | Read volume / QC notes for a structure | no | Info card; "Cut by scan edge" badge |
 
+## 4a. Use scenario: one X-ray on a reference skeleton (ANN-67, research demo)
+
+- **User:** a member of the public or a clinician looking at one of their own X-rays (DICOM CR/DX, PNG or JPEG). One
+  upload flow for everyone; no role choice.
+- **Task:** upload one X-ray → read the note about names printed on the image → confirm body area, view and side (the
+  values read from the file are marked "from the file"; side is never pre-selected) → see the original X-ray placed on
+  the matching region of one adult reference skeleton (BoneHub, Visible Human) → switch On body / Side by side /
+  X-ray only → change the side or region if it was wrong (re-highlighted at once, recorded in About).
+- **Not part of the task:** diagnosis, findings, measurement, fitting the skeleton to the person, children (note
+  only), more than one image per upload.
+- **Data kept:** the display PNG, the allowlisted `intake.json` with the confirmation log, and the result manifest,
+  until cleanup or delete. The original upload is deleted right after a successful job (and at once after a failure).
+
 ## 5. Use-related hazards and mitigations
 
 Severity is a placeholder for the ISO 14971 file. "Test" names the Playwright test in `web/ct-viewer/tests/` that checks the mitigation exists; it does not prove the mitigation is effective. Only summative evaluation can show that.
@@ -70,6 +83,9 @@ Severity is a placeholder for the ISO 14971 file. "Test" names the Playwright te
 | H11 | **Information only on hover** missed on touch screens | Missed QC warning | Reference mode has no hover tooltip; tapping a structure opens the info card with the same information and badges | `device.spec.ts` › reference mode: no hover-only controls | — |
 | H12 | **Poor visibility at distance or in bright light** | Misreading the model or status | High-contrast reference palette, 48 px targets, large status text and orientation letters; WCAG AA contrast checked in both themes | `a11y.spec.ts`, `device.spec.ts` | Summative test at 1–3 m in theatre lighting |
 | H13 | **Research build used clinically** | Use of an unapproved tool | Build-time label on every screen; research build says "Not for clinical use" | `device.spec.ts` › labelling banner | Device build must exclude research-only weights (REGULATORY_PATH §4) |
+| H14 | **X-ray: the reference skeleton is taken for the person's own anatomy** (shape, size or an injury "seen" on the 3D bones) | False reassurance or false alarm; wrong expectations about an injury | A dark badge "Reference anatomy, not your bones." on every X-ray view, top-left, no close control, opens About; the sub-line says the skeleton does not show the person's bones, their shape, size or any injury; no ruler, measurement or "true size" wording; copy lint blocks diagnostic words in X-ray mode | `xray_labels.spec.ts` › `d1_badge`, `d2_subline`; `copy_lint.spec.ts` (D5); `c4_no_measure` (X5) | Formative test: do lay users read the badge before the 3D view? |
+| H15 | **X-ray: wrong side or wrong body area highlighted** (a tag read wrongly, a default side, a conflict resolved silently) | Wrong-side reading of the X-ray's context | Side is never defaulted; conflicting laterality tags show both values with none pre-selected; the user must confirm body area, view and side before any 3D view; the server computes the highlight from the confirmed side only; every confirm and override is logged with a time in `intake.json` | `b5_wrong_side_guard` (X5), `test_highlight_side_matches_confirmed`, `e3_side_missing`, `e4_side_conflict`, `test_e4_override_and_reconfirm_are_logged` | Summative left/right test with lay users |
+| H16 | **X-ray: a child's X-ray read against the adult reference skeleton** | Misreading growth plates or proportions as abnormal | "The reference skeleton is an adult. Children's bones look different on X-rays." on every X-ray view; age is never read from the file | `d6_adult_note`; `test_f2_f3_sex_age_birthdate_not_read` | Under-18 block at consent (ANN-77) before real users |
 
 ## 6. What S3 does not do yet (needed before clinical use)
 
@@ -90,3 +106,5 @@ Severity is a placeholder for the ISO 14971 file. "Test" names the Playwright te
 | Study identifiers | `src/ui/StatusBar.tsx`, manifest `study` | `device.spec.ts` |
 | Orientation markers | `src/lib/orientation.ts`, `src/ui/OrientationMarkers.tsx` | `device.spec.ts` |
 | Reference mode, offline | `src/App.tsx`, `public/sw.js`, `src/lib/offline.ts` | `device.spec.ts` |
+| X-ray labels and About (H14, H16) | `src/xray/XrayLabels.tsx`, `src/xray/AboutModel.tsx`, `src/xray/copy.ts` | `xray_labels.spec.ts`, `copy_lint.spec.ts` |
+| X-ray confirm and highlight side (H15) | `src/emgmirror/ctapp/xray_result.py`, `xray_catalogue.py`, `src/xray/ConfirmForm.tsx` | `tests/test_ctapp_xray_confirm.py`, `xray_confirm.spec.ts`, `xray_reference.spec.ts` |
