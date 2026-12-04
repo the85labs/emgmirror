@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from emgmirror.ctapp import xray_regions  # noqa: E402
 from emgmirror.ctapp.xray_catalogue import catalogue, highlight  # noqa: E402
 
 OUT = ROOT / "web" / "ct-viewer" / "tests" / "fixtures" / "xray"
@@ -96,6 +97,34 @@ def fixtures() -> dict[str, dict]:
         "knee_ap.json": manifest([knee_ap]),
         "knee_ap_unconfirmed.json": manifest([knee_ap_unconfirmed]),
         "knee_lat_side_conflict.json": manifest([knee_lat_conflict]),
+        **x4_fixtures(),
+    }
+
+
+def x4_fixtures() -> dict[str, dict]:
+    """X4 (confirm form) fixtures: unconfirmed single images whose ``prefill`` is the real ANN-66 resolver output
+    for synthetic tag sets (no patient data), so the form is tested against what the server will send."""
+    photo = [{"code": "photo_distortion", "text": "Photos of X-ray films can be distorted."}]
+
+    def unconfirmed(meta: dict, **kw) -> dict:
+        return manifest([image(prefill=xray_regions.resolve(meta), **kw)])
+
+    png = unconfirmed({}, source_format="PNG", warnings=photo)
+    png["modality"] = "XR"
+    return {
+        # E1: PNG with no metadata; DICOM with the ambiguous BodyPartExamined EXTREMITY
+        "x4_e1_png.json": png,
+        "x4_e1_extremity.json": unconfirmed({"BodyPartExamined": "EXTREMITY", "ViewPosition": "AP"}),
+        # E2: regions not in the MVP
+        "x4_e2_skull.json": unconfirmed({"BodyPartExamined": "SKULL", "ViewPosition": "PA"}),
+        "x4_e2_abdomen.json": unconfirmed({"BodyPartExamined": "ABDOMEN", "ViewPosition": "AP"}),
+        # E3 / A4: a sided region with no laterality, and with laterality U
+        "x4_e3_knee_no_side.json": unconfirmed({"BodyPartExamined": "KNEE", "ViewPosition": "AP"}),
+        "x4_e3_knee_u.json": unconfirmed({"BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "U"}),
+        # A3: only a free-text description; the resolver suggests ids and resolves nothing
+        "x4_a3_suggestion.json": unconfirmed({"SeriesDescription": "KNEE LAT RT"}),
+        # A2: a midline region from the file (Side hidden)
+        "x4_a2_lumbar.json": unconfirmed({"BodyPartExamined": "LSPINE", "ViewPosition": "LAT"}),
     }
 
 

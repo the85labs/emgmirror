@@ -1,0 +1,1264 @@
+{
+ "version": 2,
+ "kind": "xray_reference",
+ "modality": "DX",
+ "study": {
+  "study_date": null,
+  "series_description": "Uploaded X-ray",
+  "study_hash": "abcdef012345"
+ },
+ "reference": {
+  "id": "bonehub-visible-human-v1",
+  "label": "Reference skeleton",
+  "glb": "/demo/whole-skeleton/combined_web.glb",
+  "manifest": "/demo/whole-skeleton/manifest.json",
+  "attribution": "/demo/whole-skeleton/SOURCE.txt",
+  "adult": true
+ },
+ "regions": [
+  {
+   "id": "knee",
+   "display": "Knee",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "femur_left",
+      "focus": "distal"
+     },
+     {
+      "id": "patella_left"
+     },
+     {
+      "id": "tibia_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "fibula_left",
+      "focus": "proximal"
+     }
+    ],
+    "R": [
+     {
+      "id": "femur_right",
+      "focus": "distal"
+     },
+     {
+      "id": "patella_right"
+     },
+     {
+      "id": "tibia_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "fibula_right",
+      "focus": "proximal"
+     }
+    ],
+    "B": [
+     {
+      "id": "femur_left",
+      "focus": "distal"
+     },
+     {
+      "id": "patella_left"
+     },
+     {
+      "id": "tibia_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "fibula_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "femur_right",
+      "focus": "distal"
+     },
+     {
+      "id": "patella_right"
+     },
+     {
+      "id": "tibia_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "fibula_right",
+      "focus": "proximal"
+     }
+    ]
+   }
+  },
+  {
+   "id": "hip",
+   "display": "Hip",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "hip_left",
+      "focus": "acetabulum"
+     },
+     {
+      "id": "femur_left",
+      "focus": "proximal"
+     }
+    ],
+    "R": [
+     {
+      "id": "hip_right",
+      "focus": "acetabulum"
+     },
+     {
+      "id": "femur_right",
+      "focus": "proximal"
+     }
+    ],
+    "B": [
+     {
+      "id": "hip_left",
+      "focus": "acetabulum"
+     },
+     {
+      "id": "femur_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "hip_right",
+      "focus": "acetabulum"
+     },
+     {
+      "id": "femur_right",
+      "focus": "proximal"
+     }
+    ]
+   }
+  },
+  {
+   "id": "pelvis",
+   "display": "Pelvis",
+   "laterality": "none",
+   "partial": false,
+   "bones": {
+    "none": [
+     {
+      "id": "hip_left"
+     },
+     {
+      "id": "hip_right"
+     },
+     {
+      "id": "sacrum"
+     },
+     {
+      "id": "femur_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "femur_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "vertebra_l5"
+     }
+    ]
+   }
+  },
+  {
+   "id": "shoulder",
+   "display": "Shoulder",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "humerus_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "scapula_left"
+     },
+     {
+      "id": "clavicle_left"
+     }
+    ],
+    "R": [
+     {
+      "id": "humerus_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "scapula_right"
+     },
+     {
+      "id": "clavicle_right"
+     }
+    ],
+    "B": [
+     {
+      "id": "humerus_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "scapula_left"
+     },
+     {
+      "id": "clavicle_left"
+     },
+     {
+      "id": "humerus_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "scapula_right"
+     },
+     {
+      "id": "clavicle_right"
+     }
+    ]
+   }
+  },
+  {
+   "id": "elbow",
+   "display": "Elbow",
+   "laterality": "required",
+   "partial": true,
+   "bones": {
+    "L": [
+     {
+      "id": "humerus_left",
+      "focus": "distal"
+     },
+     {
+      "id": "radius_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "ulna_left",
+      "focus": "proximal"
+     }
+    ],
+    "R": [
+     {
+      "id": "humerus_right",
+      "focus": "distal"
+     },
+     {
+      "id": "radius_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "ulna_right",
+      "focus": "proximal"
+     }
+    ],
+    "B": [
+     {
+      "id": "humerus_left",
+      "focus": "distal"
+     },
+     {
+      "id": "radius_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "ulna_left",
+      "focus": "proximal"
+     },
+     {
+      "id": "humerus_right",
+      "focus": "distal"
+     },
+     {
+      "id": "radius_right",
+      "focus": "proximal"
+     },
+     {
+      "id": "ulna_right",
+      "focus": "proximal"
+     }
+    ]
+   }
+  },
+  {
+   "id": "wrist",
+   "display": "Wrist",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "radius_left",
+      "focus": "distal"
+     },
+     {
+      "id": "ulna_left",
+      "focus": "distal"
+     },
+     {
+      "id": "scaphoid_left"
+     },
+     {
+      "id": "lunate_left"
+     },
+     {
+      "id": "triquetrum_left"
+     },
+     {
+      "id": "pisiform_left"
+     },
+     {
+      "id": "trapezium_left"
+     },
+     {
+      "id": "trapezoid_left"
+     },
+     {
+      "id": "capitate_left"
+     },
+     {
+      "id": "hamate_left"
+     }
+    ],
+    "R": [
+     {
+      "id": "radius_right",
+      "focus": "distal"
+     },
+     {
+      "id": "ulna_right",
+      "focus": "distal"
+     },
+     {
+      "id": "scaphoid_right"
+     },
+     {
+      "id": "lunate_right"
+     },
+     {
+      "id": "triquetrum_right"
+     },
+     {
+      "id": "pisiform_right"
+     },
+     {
+      "id": "trapezium_right"
+     },
+     {
+      "id": "trapezoid_right"
+     },
+     {
+      "id": "capitate_right"
+     },
+     {
+      "id": "hamate_right"
+     }
+    ],
+    "B": [
+     {
+      "id": "radius_left",
+      "focus": "distal"
+     },
+     {
+      "id": "ulna_left",
+      "focus": "distal"
+     },
+     {
+      "id": "scaphoid_left"
+     },
+     {
+      "id": "lunate_left"
+     },
+     {
+      "id": "triquetrum_left"
+     },
+     {
+      "id": "pisiform_left"
+     },
+     {
+      "id": "trapezium_left"
+     },
+     {
+      "id": "trapezoid_left"
+     },
+     {
+      "id": "capitate_left"
+     },
+     {
+      "id": "hamate_left"
+     },
+     {
+      "id": "radius_right",
+      "focus": "distal"
+     },
+     {
+      "id": "ulna_right",
+      "focus": "distal"
+     },
+     {
+      "id": "scaphoid_right"
+     },
+     {
+      "id": "lunate_right"
+     },
+     {
+      "id": "triquetrum_right"
+     },
+     {
+      "id": "pisiform_right"
+     },
+     {
+      "id": "trapezium_right"
+     },
+     {
+      "id": "trapezoid_right"
+     },
+     {
+      "id": "capitate_right"
+     },
+     {
+      "id": "hamate_right"
+     }
+    ]
+   }
+  },
+  {
+   "id": "hand",
+   "display": "Hand",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "scaphoid_left"
+     },
+     {
+      "id": "lunate_left"
+     },
+     {
+      "id": "triquetrum_left"
+     },
+     {
+      "id": "pisiform_left"
+     },
+     {
+      "id": "trapezium_left"
+     },
+     {
+      "id": "trapezoid_left"
+     },
+     {
+      "id": "capitate_left"
+     },
+     {
+      "id": "hamate_left"
+     },
+     {
+      "id": "metacarpal_1_left"
+     },
+     {
+      "id": "metacarpal_2_left"
+     },
+     {
+      "id": "metacarpal_3_left"
+     },
+     {
+      "id": "metacarpal_4_left"
+     },
+     {
+      "id": "metacarpal_5_left"
+     },
+     {
+      "id": "phalange_hand_1_left"
+     },
+     {
+      "id": "phalange_hand_2_left"
+     },
+     {
+      "id": "phalange_hand_3_left"
+     },
+     {
+      "id": "phalange_hand_4_left"
+     },
+     {
+      "id": "phalange_hand_5_left"
+     }
+    ],
+    "R": [
+     {
+      "id": "scaphoid_right"
+     },
+     {
+      "id": "lunate_right"
+     },
+     {
+      "id": "triquetrum_right"
+     },
+     {
+      "id": "pisiform_right"
+     },
+     {
+      "id": "trapezium_right"
+     },
+     {
+      "id": "trapezoid_right"
+     },
+     {
+      "id": "capitate_right"
+     },
+     {
+      "id": "hamate_right"
+     },
+     {
+      "id": "metacarpal_1_right"
+     },
+     {
+      "id": "metacarpal_2_right"
+     },
+     {
+      "id": "metacarpal_3_right"
+     },
+     {
+      "id": "metacarpal_4_right"
+     },
+     {
+      "id": "metacarpal_5_right"
+     },
+     {
+      "id": "phalange_hand_1_right"
+     },
+     {
+      "id": "phalange_hand_2_right"
+     },
+     {
+      "id": "phalange_hand_3_right"
+     },
+     {
+      "id": "phalange_hand_4_right"
+     },
+     {
+      "id": "phalange_hand_5_right"
+     }
+    ],
+    "B": [
+     {
+      "id": "scaphoid_left"
+     },
+     {
+      "id": "lunate_left"
+     },
+     {
+      "id": "triquetrum_left"
+     },
+     {
+      "id": "pisiform_left"
+     },
+     {
+      "id": "trapezium_left"
+     },
+     {
+      "id": "trapezoid_left"
+     },
+     {
+      "id": "capitate_left"
+     },
+     {
+      "id": "hamate_left"
+     },
+     {
+      "id": "metacarpal_1_left"
+     },
+     {
+      "id": "metacarpal_2_left"
+     },
+     {
+      "id": "metacarpal_3_left"
+     },
+     {
+      "id": "metacarpal_4_left"
+     },
+     {
+      "id": "metacarpal_5_left"
+     },
+     {
+      "id": "phalange_hand_1_left"
+     },
+     {
+      "id": "phalange_hand_2_left"
+     },
+     {
+      "id": "phalange_hand_3_left"
+     },
+     {
+      "id": "phalange_hand_4_left"
+     },
+     {
+      "id": "phalange_hand_5_left"
+     },
+     {
+      "id": "scaphoid_right"
+     },
+     {
+      "id": "lunate_right"
+     },
+     {
+      "id": "triquetrum_right"
+     },
+     {
+      "id": "pisiform_right"
+     },
+     {
+      "id": "trapezium_right"
+     },
+     {
+      "id": "trapezoid_right"
+     },
+     {
+      "id": "capitate_right"
+     },
+     {
+      "id": "hamate_right"
+     },
+     {
+      "id": "metacarpal_1_right"
+     },
+     {
+      "id": "metacarpal_2_right"
+     },
+     {
+      "id": "metacarpal_3_right"
+     },
+     {
+      "id": "metacarpal_4_right"
+     },
+     {
+      "id": "metacarpal_5_right"
+     },
+     {
+      "id": "phalange_hand_1_right"
+     },
+     {
+      "id": "phalange_hand_2_right"
+     },
+     {
+      "id": "phalange_hand_3_right"
+     },
+     {
+      "id": "phalange_hand_4_right"
+     },
+     {
+      "id": "phalange_hand_5_right"
+     }
+    ]
+   }
+  },
+  {
+   "id": "ankle",
+   "display": "Ankle",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "tibia_left",
+      "focus": "distal"
+     },
+     {
+      "id": "fibula_left",
+      "focus": "distal"
+     },
+     {
+      "id": "talus_left"
+     },
+     {
+      "id": "calcaneus_left"
+     }
+    ],
+    "R": [
+     {
+      "id": "tibia_right",
+      "focus": "distal"
+     },
+     {
+      "id": "fibula_right",
+      "focus": "distal"
+     },
+     {
+      "id": "talus_right"
+     },
+     {
+      "id": "calcaneus_right"
+     }
+    ],
+    "B": [
+     {
+      "id": "tibia_left",
+      "focus": "distal"
+     },
+     {
+      "id": "fibula_left",
+      "focus": "distal"
+     },
+     {
+      "id": "talus_left"
+     },
+     {
+      "id": "calcaneus_left"
+     },
+     {
+      "id": "tibia_right",
+      "focus": "distal"
+     },
+     {
+      "id": "fibula_right",
+      "focus": "distal"
+     },
+     {
+      "id": "talus_right"
+     },
+     {
+      "id": "calcaneus_right"
+     }
+    ]
+   }
+  },
+  {
+   "id": "foot",
+   "display": "Foot",
+   "laterality": "required",
+   "partial": false,
+   "bones": {
+    "L": [
+     {
+      "id": "talus_left"
+     },
+     {
+      "id": "calcaneus_left"
+     },
+     {
+      "id": "navicular_left"
+     },
+     {
+      "id": "cuboid_left"
+     },
+     {
+      "id": "medial_cuneiform_left"
+     },
+     {
+      "id": "intermediate_cuneiform_left"
+     },
+     {
+      "id": "lateral_cuneiform_left"
+     },
+     {
+      "id": "metatarsal_1_left"
+     },
+     {
+      "id": "metatarsal_2_left"
+     },
+     {
+      "id": "metatarsal_3_left"
+     },
+     {
+      "id": "metatarsal_4_left"
+     },
+     {
+      "id": "metatarsal_5_left"
+     },
+     {
+      "id": "phalange_foot_1_left"
+     },
+     {
+      "id": "phalange_foot_2_left"
+     },
+     {
+      "id": "phalange_foot_3_left"
+     },
+     {
+      "id": "phalange_foot_4_left"
+     },
+     {
+      "id": "phalange_foot_5_left"
+     }
+    ],
+    "R": [
+     {
+      "id": "talus_right"
+     },
+     {
+      "id": "calcaneus_right"
+     },
+     {
+      "id": "navicular_right"
+     },
+     {
+      "id": "cuboid_right"
+     },
+     {
+      "id": "medial_cuneiform_right"
+     },
+     {
+      "id": "intermediate_cuneiform_right"
+     },
+     {
+      "id": "lateral_cuneiform_right"
+     },
+     {
+      "id": "metatarsal_1_right"
+     },
+     {
+      "id": "metatarsal_2_right"
+     },
+     {
+      "id": "metatarsal_3_right"
+     },
+     {
+      "id": "metatarsal_4_right"
+     },
+     {
+      "id": "metatarsal_5_right"
+     },
+     {
+      "id": "phalange_foot_1_right"
+     },
+     {
+      "id": "phalange_foot_2_right"
+     },
+     {
+      "id": "phalange_foot_3_right"
+     },
+     {
+      "id": "phalange_foot_4_right"
+     },
+     {
+      "id": "phalange_foot_5_right"
+     }
+    ],
+    "B": [
+     {
+      "id": "talus_left"
+     },
+     {
+      "id": "calcaneus_left"
+     },
+     {
+      "id": "navicular_left"
+     },
+     {
+      "id": "cuboid_left"
+     },
+     {
+      "id": "medial_cuneiform_left"
+     },
+     {
+      "id": "intermediate_cuneiform_left"
+     },
+     {
+      "id": "lateral_cuneiform_left"
+     },
+     {
+      "id": "metatarsal_1_left"
+     },
+     {
+      "id": "metatarsal_2_left"
+     },
+     {
+      "id": "metatarsal_3_left"
+     },
+     {
+      "id": "metatarsal_4_left"
+     },
+     {
+      "id": "metatarsal_5_left"
+     },
+     {
+      "id": "phalange_foot_1_left"
+     },
+     {
+      "id": "phalange_foot_2_left"
+     },
+     {
+      "id": "phalange_foot_3_left"
+     },
+     {
+      "id": "phalange_foot_4_left"
+     },
+     {
+      "id": "phalange_foot_5_left"
+     },
+     {
+      "id": "talus_right"
+     },
+     {
+      "id": "calcaneus_right"
+     },
+     {
+      "id": "navicular_right"
+     },
+     {
+      "id": "cuboid_right"
+     },
+     {
+      "id": "medial_cuneiform_right"
+     },
+     {
+      "id": "intermediate_cuneiform_right"
+     },
+     {
+      "id": "lateral_cuneiform_right"
+     },
+     {
+      "id": "metatarsal_1_right"
+     },
+     {
+      "id": "metatarsal_2_right"
+     },
+     {
+      "id": "metatarsal_3_right"
+     },
+     {
+      "id": "metatarsal_4_right"
+     },
+     {
+      "id": "metatarsal_5_right"
+     },
+     {
+      "id": "phalange_foot_1_right"
+     },
+     {
+      "id": "phalange_foot_2_right"
+     },
+     {
+      "id": "phalange_foot_3_right"
+     },
+     {
+      "id": "phalange_foot_4_right"
+     },
+     {
+      "id": "phalange_foot_5_right"
+     }
+    ]
+   }
+  },
+  {
+   "id": "spine_cervical",
+   "display": "Cervical spine",
+   "laterality": "none",
+   "partial": false,
+   "bones": {
+    "none": [
+     {
+      "id": "vertebra_c1"
+     },
+     {
+      "id": "vertebra_c2"
+     },
+     {
+      "id": "vertebra_c3"
+     },
+     {
+      "id": "vertebra_c4"
+     },
+     {
+      "id": "vertebra_c5"
+     },
+     {
+      "id": "vertebra_c6"
+     },
+     {
+      "id": "vertebra_c7"
+     },
+     {
+      "id": "skull_cranial_maxilla",
+      "dimmed": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "spine_thoracic",
+   "display": "Thoracic spine",
+   "laterality": "none",
+   "partial": false,
+   "bones": {
+    "none": [
+     {
+      "id": "vertebra_t1"
+     },
+     {
+      "id": "vertebra_t2"
+     },
+     {
+      "id": "vertebra_t3"
+     },
+     {
+      "id": "vertebra_t4"
+     },
+     {
+      "id": "vertebra_t5"
+     },
+     {
+      "id": "vertebra_t6"
+     },
+     {
+      "id": "vertebra_t7"
+     },
+     {
+      "id": "vertebra_t8"
+     },
+     {
+      "id": "vertebra_t9"
+     },
+     {
+      "id": "vertebra_t10"
+     },
+     {
+      "id": "vertebra_t11"
+     },
+     {
+      "id": "vertebra_t12"
+     }
+    ]
+   }
+  },
+  {
+   "id": "spine_lumbar",
+   "display": "Lumbar spine",
+   "laterality": "none",
+   "partial": false,
+   "bones": {
+    "none": [
+     {
+      "id": "vertebra_l1"
+     },
+     {
+      "id": "vertebra_l2"
+     },
+     {
+      "id": "vertebra_l3"
+     },
+     {
+      "id": "vertebra_l4"
+     },
+     {
+      "id": "vertebra_l5"
+     },
+     {
+      "id": "vertebra_l6"
+     },
+     {
+      "id": "sacrum"
+     }
+    ]
+   }
+  },
+  {
+   "id": "chest",
+   "display": "Chest",
+   "laterality": "none",
+   "partial": false,
+   "bones": {
+    "none": [
+     {
+      "id": "rib_1_left"
+     },
+     {
+      "id": "rib_2_left"
+     },
+     {
+      "id": "rib_3_left"
+     },
+     {
+      "id": "rib_4_left"
+     },
+     {
+      "id": "rib_5_left"
+     },
+     {
+      "id": "rib_6_left"
+     },
+     {
+      "id": "rib_7_left"
+     },
+     {
+      "id": "rib_8_left"
+     },
+     {
+      "id": "rib_9_left"
+     },
+     {
+      "id": "rib_10_left"
+     },
+     {
+      "id": "rib_11_left"
+     },
+     {
+      "id": "rib_12_left"
+     },
+     {
+      "id": "rib_1_right"
+     },
+     {
+      "id": "rib_2_right"
+     },
+     {
+      "id": "rib_3_right"
+     },
+     {
+      "id": "rib_4_right"
+     },
+     {
+      "id": "rib_5_right"
+     },
+     {
+      "id": "rib_6_right"
+     },
+     {
+      "id": "rib_7_right"
+     },
+     {
+      "id": "rib_8_right"
+     },
+     {
+      "id": "rib_9_right"
+     },
+     {
+      "id": "rib_10_right"
+     },
+     {
+      "id": "rib_11_right"
+     },
+     {
+      "id": "rib_12_right"
+     },
+     {
+      "id": "sternum"
+     },
+     {
+      "id": "clavicle_left"
+     },
+     {
+      "id": "clavicle_right"
+     },
+     {
+      "id": "vertebra_t1",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t2",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t3",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t4",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t5",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t6",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t7",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t8",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t9",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t10",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t11",
+      "dimmed": true
+     },
+     {
+      "id": "vertebra_t12",
+      "dimmed": true
+     },
+     {
+      "id": "scapula_left",
+      "dimmed": true
+     },
+     {
+      "id": "scapula_right",
+      "dimmed": true
+     }
+    ]
+   }
+  }
+ ],
+ "images": [
+  {
+   "index": 0,
+   "file": "xray.png",
+   "dimensions": {
+    "rows": 1024,
+    "columns": 832
+   },
+   "aspect": {
+    "pixel_spacing_mm": null,
+    "source": null
+   },
+   "source_format": "DICOM",
+   "patient_orientation": null,
+   "warnings": [],
+   "confirmed": null,
+   "highlight": null,
+   "prefill": {
+    "region": "knee",
+    "view": "AP",
+    "side": null,
+    "confidence": "low",
+    "needs_confirmation": true,
+    "reasons": [
+     "ImageLaterality is U (unpaired); the side must be chosen."
+    ],
+    "candidates": [],
+    "out_of_mvp": false,
+    "laterality": "required",
+    "suggested": {
+     "region": null,
+     "view": null,
+     "side": null
+    },
+    "source": {
+     "region": "BodyPartExamined",
+     "view": "ViewPosition",
+     "side": null
+    }
+   }
+  }
+ ],
+ "warnings": [
+  {
+   "code": "adult_reference",
+   "text": "The reference skeleton is an adult. Children's bones look different on X-rays."
+  }
+ ],
+ "reference_anatomy": {
+  "patient_specific_3d": false,
+  "note": "A single X-ray is a 2D image. Any 3D body shown with it is reference anatomy from a public dataset, not the patient's own anatomy."
+ },
+ "processing": {
+  "segmentation": "skipped",
+  "meshing": "skipped",
+  "reason": "An X-ray is a 2D image; no 3D model is built from it."
+ },
+ "structures": [],
+ "volumes": {}
+}
