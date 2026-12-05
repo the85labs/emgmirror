@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from emgmirror.ctseg.config import SegConfig
@@ -152,7 +152,9 @@ def _finish_xray(job: str, d: Path, t0: float) -> None:
     display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job loses its upload at once too
     (:func:`_discard_failed_xray`)."""
     from emgmirror.ctapp.modality import write_xray_result
+    from emgmirror.ctapp.xray_result import record_orientation
 
+    record_orientation(d)  # PatientOrientation codes only; needs the upload, so before it is deleted
     write_xray_result(job, d)
     _discard_xray_upload(d)
     _status(d, state="done", step="done", seconds=round(time.time() - t0))
@@ -174,9 +176,11 @@ def _discard_failed_xray(job: str, d: Path) -> bool:
     uploads the X-ray again. Returns True when the job was an X-ray job."""
     from emgmirror.ctapp.intake import is_xray_upload
 
+    from emgmirror.ctapp.xray_result import zip_other_files
+
     up = next(d.glob("upload.*"), None)
     try:
-        xray = up is not None and is_xray_upload(up, d)
+        xray = up is not None and (is_xray_upload(up, d) or zip_other_files(d))
     except Exception:  # noqa: BLE001 - never let the clean-up hide the original failure
         xray = False
     if not xray:
@@ -186,6 +190,14 @@ def _discard_failed_xray(job: str, d: Path) -> bool:
     _status(d, retryable=False, action="Upload the X-ray again.", upload_deleted=True)
     _log(job, "x-ray upload deleted after failure")
     return True
+
+
+def _safe(fn, *args) -> bool:
+    """A best-effort check that must never hide the failure being reported."""
+    try:
+        return bool(fn(*args))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _write_json(f: Path, doc: dict) -> None:
@@ -512,6 +524,10 @@ def _process(job: str) -> None:
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
         from emgmirror.ctapp.failures import classify_exception
 
+        from emgmirror.ctapp.xray_result import ZIP_OTHER_FILES_MESSAGE, zip_other_files
+
+        if isinstance(e, ValueError) and _safe(zip_other_files, d):  # product rule: X-ray ZIP with other files
+            e = ValueError(ZIP_OTHER_FILES_MESSAGE)
         failure = classify_exception(e, job)
         _status(d, state="failed", **failure.status())
         _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
@@ -599,8 +615,37 @@ def job_series(job: str):
     try:
         listing = _series_listing(d)
     except ValueError as exc:
+        refusal = _xray_upload_refusal(job, d, None)
+        if refusal is not None:
+            return refusal
         raise HTTPException(422, str(exc)) from None
+    refusal = _xray_upload_refusal(job, d, listing)
+    if refusal is not None:
+        return refusal
     return {"job": job, **listing, "selected": st.get("series_selection")}
+
+
+def _xray_upload_refusal(job: str, d: Path, listing: dict | None) -> JSONResponse | None:
+    """X-ray uploads refused before any job is queued (ANN-67 design section 9.1): the job folder is deleted at once
+    (nothing is processed or kept) and a coded 422 is returned. Two cases:
+
+    * ``xray_one_at_a_time`` (E11): an X-ray-only ZIP with more than one image.
+    * ``xray_zip_other_files`` (product rule, 3 Dec): a ZIP with an X-ray image plus other files that the CT / MR
+      adapters cannot use either.
+    """
+    from emgmirror.ctapp import failures
+    from emgmirror.ctapp.xray_result import ONE_AT_A_TIME_MESSAGE, ZIP_OTHER_FILES_MESSAGE, zip_other_files
+
+    if listing is not None and listing.get("kind") == "xray" and listing.get("error"):
+        code, message = failures.XRAY_ONE_AT_A_TIME, ONE_AT_A_TIME_MESSAGE
+    elif (listing is None or not any(c.get("usable") for c in listing.get("candidates", []))) and \
+            _safe(zip_other_files, d):
+        code, message = failures.XRAY_ZIP_OTHER_FILES, ZIP_OTHER_FILES_MESSAGE
+    else:
+        return None
+    shutil.rmtree(d, ignore_errors=True)
+    _log(job, f"upload refused before processing ({code}); job folder deleted")
+    return JSONResponse(status_code=422, content={"detail": message, "message": message, "error_code": code})
 
 
 @app.post("/api/jobs/{job}/start")
@@ -662,6 +707,25 @@ def retry_job(job: str):
     return {"job": job, "state": "queued", "position": work.qsize()}
 
 
+@app.put("/api/jobs/{job}/xray/{n}")
+def confirm_xray(job: str, n: int, body: dict = Body(...)):
+    """Store the user's confirmed body area / view / side for X-ray image ``n`` (ANN-67 design section 2).
+
+    Re-confirming is allowed (``revision`` + 1). The manifest is rewritten atomically under a per-job lock and the
+    choice is appended to ``intake.json`` ``confirmations[]`` (audit trail, no PHI)."""
+    from emgmirror.ctapp.xray_result import ConfirmError, confirm
+
+    d = _job_dir(job)
+    st = json.loads((d / "status.json").read_text())
+    try:
+        image = confirm(d, n, body, status=st)
+    except ConfirmError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    c = image["confirmed"]
+    _log(job, f"x-ray image {n} confirmed (revision {c['revision']}, {c['placement']})")
+    return {"image": image}
+
+
 @app.get("/api/jobs/{job}")
 def job_status(job: str):
     d = _job_dir(job)
@@ -695,10 +759,27 @@ if WEB.is_dir():
     app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
 
 
-def main() -> None:
+DEFAULT_HOST = "127.0.0.1"
+
+
+def bind_host(argv: list[str] | None = None, env: dict | None = None) -> str:
+    """The address to listen on: ``--host`` beats ``CTAPP_HOST`` beats loopback (ANN-67 design section 9.3).
+
+    The default is loopback so a local run never exposes uploads to the network. The container sets
+    ``CTAPP_HOST=0.0.0.0`` explicitly (deploy/ctapp/Dockerfile)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="ct3d", description="CT / X-ray upload server (research use only)")
+    parser.add_argument("--host", default=None, help=f"address to bind (default: $CTAPP_HOST or {DEFAULT_HOST})")
+    args, _ = parser.parse_known_args(argv)
+    env = os.environ if env is None else env
+    return args.host or env.get("CTAPP_HOST") or DEFAULT_HOST
+
+
+def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    uvicorn.run(app, host=bind_host(argv), port=int(os.environ.get("PORT", "8080")))
 
 
 if __name__ == "__main__":
