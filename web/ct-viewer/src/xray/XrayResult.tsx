@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { join, type Manifest } from '../lib/manifest'
 import { isXrayReference, type XrayImage, type XrayReferenceManifest } from './contract'
 import ConfirmForm from './ConfirmForm'
@@ -39,6 +39,11 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
   const [mode, setMode] = useState<XrayMode>(placement === 'on_body' ? 'on_body' : 'side_by_side')
   const [aboutOpen, setAboutOpen] = useState(false)
   const locked = image.confirmed === null // AC A5: no 3D view before Confirm
+  // C7 mark: the moment the view unlocks (Confirm tapped, or the page opened on a confirmed X-ray)
+  const unlockedAt = useRef(performance.now())
+  const wasLocked = useRef(locked)
+  if (wasLocked.current && !locked) unlockedAt.current = performance.now()
+  wasLocked.current = locked
 
   // C3 / E2: Oblique, Other and "not on the body" have no plane on the body
   useEffect(() => {
@@ -56,7 +61,7 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
                 badge is at the top-left of the view in every mode). */}
             <div className="xray-stage-wrap">
               <Suspense fallback={null}>
-                <SkeletonView base={base} manifest={manifest} image={image} mode={mode} />
+                <SkeletonView base={base} manifest={manifest} image={image} mode={mode} t0={unlockedAt.current} />
               </Suspense>
               <div className="xray-labels-slot">
                 <XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />

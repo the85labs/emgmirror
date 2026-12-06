@@ -65,8 +65,10 @@ export interface ModelViewProps {
   fastDimming?: boolean
   /** called once the model is ready, with the engine (null on unload) */
   onEngine?: (e: ModelEngine | null) => void
+  /** hands out R3F's `invalidate` (request one more frame); used by the X-ray frame-time measurement */
+  onInvalidate?: (invalidate: () => void) => void
   /** called after every drawn frame (overlay positions, test probes) */
-  onFrame?: (camera: THREE.PerspectiveCamera, size: { width: number; height: number }) => void
+  onFrame?: (camera: THREE.PerspectiveCamera, size: { width: number; height: number }, appliedFocusSeq: number) => void
 }
 
 export interface FocusRequest {
@@ -156,6 +158,7 @@ function Scene(props: ModelViewProps) {
   const anim = useRef<{ from: THREE.Vector3; to: THREE.Vector3; upFrom: THREE.Vector3; upTo: THREE.Vector3; t0: number; dur: number } | null>(null)
   const propsRef = useRef(props)
   const pendingReady = useRef<{ t0: number; tris: number } | null>(null)
+  const appliedFocus = useRef(0) // ANN-67: the last ocus.seq whose camera move has actually been applied
   propsRef.current = props
 
   // create engine + load model
@@ -278,6 +281,7 @@ function Scene(props: ModelViewProps) {
     const f = props.focus
     if (!engine || !f) return
     fit(engine, camera as THREE.PerspectiveCamera, { dir: f.dir.clone().normalize(), up: f.up.clone().normalize() }, !props.reducedMotion, f.box, f.margin)
+    appliedFocus.current = f.seq
     invalidate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, props.focus?.seq])
@@ -288,6 +292,10 @@ function Scene(props: ModelViewProps) {
     engine.rebuild()
     invalidate()
   }, [engine, props.regionSet, invalidate])
+
+  useEffect(() => {
+    propsRef.current.onInvalidate?.(invalidate)
+  }, [invalidate])
 
   useEffect(() => {
     if (!engine || props.fastDimming === undefined) return
@@ -363,7 +371,7 @@ function Scene(props: ModelViewProps) {
       const v = new THREE.Vector3(m[0], m[1], m[2]).project(camera)
       ;(window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = { gltf: m, x: (v.x * 0.5 + 0.5) * size.width, y: (-v.y * 0.5 + 0.5) * size.height }
     } else (window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = null
-    propsRef.current.onFrame?.(camera as THREE.PerspectiveCamera, size)
+    propsRef.current.onFrame?.(camera as THREE.PerspectiveCamera, size, appliedFocus.current)
     const pr = pendingReady.current
     if (pr) {
       // report "ready" only once the first full frame has been drawn

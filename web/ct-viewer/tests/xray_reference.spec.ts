@@ -47,15 +47,31 @@ async function open(page: Page, fixture: string) {
   return job
 }
 
+const seqNow = (page: Page) => page.evaluate(() => (window as any).__xrayDebug?.focusSeq ?? 0)
+
+/** After an action that usually re-frames the camera: wait for the framing sequence to advance, then for the frame. */
+async function afterReframe(page: Page, before: number) {
+  // (some switches keep the same framing; then the sequence does not move, so this wait is bounded)
+  await page.waitForFunction((b) => (window as any).__xrayDebug.focusSeq > b, before, { timeout: 4000 }).catch(() => {})
+  await settled(page)
+}
+
 async function mode(page: Page, m: 'on_body' | 'side_by_side' | 'xray_only') {
-  await page.getByTestId(`xray-mode-${m}`).click()
+  const btn = page.getByTestId(`xray-mode-${m}`)
+  const was = (await btn.getAttribute('aria-checked')) === 'true'
+  const before = await seqNow(page)
+  await btn.click()
   await expect(page.getByTestId('xray-skeleton')).toHaveAttribute('data-mode', m)
-  if (m !== 'xray_only') await settled(page)
+  if (m !== 'xray_only' && !was) await afterReframe(page, before)
 }
 
 async function camera(page: Page, c: 'region' | 'front' | 'side' | 'whole') {
-  await page.getByTestId(`xray-cam-${c}`).click()
-  await settled(page)
+  const btn = page.getByTestId(`xray-cam-${c}`)
+  const was = (await btn.getAttribute('aria-pressed')) === 'true'
+  const before = await seqNow(page)
+  await btn.click()
+  if (was) await settled(page)
+  else await afterReframe(page, before)
 }
 
 /** Switch region / side in place (no reload): the B4 control. */
@@ -68,19 +84,35 @@ async function choose(page: Page, region: string, side: string | null) {
 }
 
 /** RGB of the canvas around a page point: the pixel in a small window with the largest red-minus-blue. */
-async function pixel(page: Page, p: Pt | null, r = 2): Promise<{ rgb: number[]; accent: number; luma: number }> {
+/** p is a point, or the name of a debug probe ('probe', 'oppositeProbe', 'dimProbe') read fresh on every try. */
+async function pixel(page: Page, p: Pt | string | null, r = 2): Promise<{ rgb: number[]; accent: number; luma: number }> {
+  // The stage background is navy, never black: an all-black read means the canvas was just resized and has not been
+  // redrawn yet. Wait for the next drawn frame instead of failing on it (flaky under load otherwise).
+  let out = await pixelOnce(page, p, r)
+  for (let i = 0; i < 12 && out.rgb[0] + out.rgb[1] + out.rgb[2] === 0; i++) {
+    await page.waitForTimeout(250)
+    out = await pixelOnce(page, p, r)
+  }
+  return out
+}
+
+async function pixelOnce(page: Page, p: Pt | string | null, r = 2): Promise<{ rgb: number[]; accent: number; luma: number }> {
   expect(p, 'probe point').toBeTruthy()
   return page.evaluate(
-    ({ p, r }) => {
+    ({ p: given, r }) => {
+      const p = typeof given === 'string' ? (window as any).__xrayDebug[given] : given
+      if (!p) return { rgb: [0, 0, 0], accent: -999, luma: 0 }
       const c = document.querySelector('[data-testid="xray-skeleton"] canvas') as HTMLCanvasElement
       const rect = c.getBoundingClientRect()
       const k = c.width / rect.width
+      // the bitmap must already have the stage's new size (a resize clears it until the next frame is drawn)
+      if (Math.abs(k - window.devicePixelRatio) > 0.02) return { rgb: [0, 0, 0], accent: -999, luma: 0 }
       const t = document.createElement('canvas')
       t.width = c.width
       t.height = c.height
       const g = t.getContext('2d')!
       g.drawImage(c, 0, 0)
-      const cx = Math.round((p!.x - rect.left) * k), cy = Math.round((p!.y - rect.top) * k)
+      const cx = Math.round((p.x - rect.left) * k), cy = Math.round((p.y - rect.top) * k)
       let best = { rgb: [0, 0, 0], accent: -999, luma: 0 }
       for (let dy = -r; dy <= r; dy++)
         for (let dx = -r; dx <= r; dx++) {
@@ -164,12 +196,12 @@ test('b2_highlight: camera flies to the region, region bones accented, the rest 
   const view = await page.locator('[data-testid="xray-skeleton"] canvas').boundingBox()
   const hr = d.highlightScreenRect
   expect(hr.width * hr.height).toBeGreaterThan(0.08 * view!.width * view!.height)
-  const accent = await pixel(page, d.probe)
+  const accent = await pixel(page, 'probe')
   expect(accent.accent, `accent pixel ${accent.rgb}`).toBeGreaterThan(ACCENT_MIN)
   await shot(page, 'b2_highlight')
   await camera(page, 'whole')
   const w = await debug(page)
-  const dim = await pixel(page, w.dimProbe)
+  const dim = await pixel(page, 'dimProbe')
   expect(dim.accent, `dimmed pixel ${dim.rgb}`).toBeLessThan(ACCENT_MIN / 2)
   expect(dim.luma, `dimmed pixel ${dim.rgb}`).toBeLessThan(150)
   await shot(page, 'b2_highlight_whole')
@@ -187,7 +219,7 @@ test('b3_region_matrix: every region x side highlights the right bones; lumbar h
     const tag = `${region.id}/${side}`
     if (JSON.stringify([...d.highlighted].sort()) !== JSON.stringify([...want].sort())) failures.push(`${tag}: highlighted ${d.highlighted}`)
     if (region.id === 'spine_lumbar' && !d.highlighted.includes('vertebra_l6')) failures.push(`${tag}: no vertebra_l6`)
-    const px = await pixel(page, d.probe)
+    const px = await pixel(page, 'probe')
     if (!(d.probe?.onScreen && px.accent > ACCENT_MIN)) failures.push(`${tag}: probe not accent ${px.rgb}`)
     // D1 (X5 part): badge rect and highlight rect never overlap
     if (!d.badgeRect || !d.highlightScreenRect) failures.push(`${tag}: missing rects`)
@@ -209,13 +241,13 @@ test('b4_change_side: switching L to R re-highlights at once and saves the chang
   await camera(page, 'whole')
   const left = await debug(page)
   expect((await pixel(page, left.probe)).accent).toBeGreaterThan(ACCENT_MIN)
-  expect((await pixel(page, left.oppositeProbe)).accent).toBeLessThan(ACCENT_MIN / 2)
+  expect((await pixel(page, 'oppositeProbe')).accent).toBeLessThan(ACCENT_MIN / 2)
   await choose(page, 'knee', 'R')
   const right = await debug(page)
   expect(right.highlighted.every((id: string) => id.endsWith('_right'))).toBe(true)
   // the probe result moves: the old (left) spot is no longer accented, the right one is
   expect((await pixel(page, left.probe)).accent).toBeLessThan(ACCENT_MIN / 2)
-  expect((await pixel(page, right.probe)).accent).toBeGreaterThan(ACCENT_MIN)
+  expect((await pixel(page, 'probe')).accent).toBeGreaterThan(ACCENT_MIN)
   expect(job.confirms.at(-1)).toEqual({ region: 'knee', view: 'AP', side: 'R' })
   await shot(page, 'b4_change_side')
 })
@@ -257,8 +289,8 @@ test('b5_wrong_side_guard: the highlighted side is always the confirmed side (bl
       const wrong = side === 'L' ? '_right' : '_left'
       if (d.highlighted.some((id: string) => id.endsWith(wrong))) failures.push(`${tag}: wrong-side id ${d.highlighted}`)
       if (!d.highlighted.some((id: string) => id.endsWith(side === 'L' ? '_left' : '_right'))) failures.push(`${tag}: no id of the side`)
-      const a = await pixel(page, d.probe)
-      const o = await pixel(page, d.oppositeProbe)
+      const a = await pixel(page, 'probe')
+      const o = await pixel(page, 'oppositeProbe')
       if (!(a.accent > ACCENT_MIN)) failures.push(`${tag}: side not accented ${a.rgb}`)
       if (!(o.accent < ACCENT_MIN / 2)) failures.push(`${tag}: OPPOSITE side accented ${o.rgb}`)
       if (side === 'L' ? !(d.probe.x > d.oppositeProbe.x) : !(d.probe.x < d.oppositeProbe.x)) failures.push(`${tag}: accent on the wrong half of the screen`)
@@ -362,16 +394,34 @@ test('c7_perf_mark: the model-ready time is exposed (test builds), depth-peeled 
   test.info().annotations.push({ type: 'C7 model-ready (SwiftShader, indicative only)', description: `${d.modelReadyMs} ms` })
 })
 
-test('c7_fallback_dimming: a weak device dims with plain alpha blending, still accent + dimmed', async ({ page }) => {
+test('c7_measure_hooks: modelReadyMs, avgFrameMs, gl info and dimMode are exposed for the phone run', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 })
+    Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 })
+  })
+  await open(page, 'knee_ap')
+  const d0 = await debug(page)
+  expect(d0.modelReadyMs).toBeGreaterThan(0)
+  expect(d0.glbMs).toBeGreaterThan(0)
+  expect(d0.modelReadyMs).toBeGreaterThanOrEqual(d0.glbMs) // counted from the unlock, so it includes the GLB time
+  expect(typeof d0.gl.renderer).toBe('string')
+  expect(d0.gl.maxTextureSize === 'unknown' || d0.gl.maxTextureSize > 0).toBe(true)
+  const avg = await page.evaluate(() => (window as any).__xrayDebug.measureFrames(1000))
+  expect(avg).toBeGreaterThan(0)
+  expect((await debug(page)).avgFrameMs).toBe(avg)
+  expect((await debug(page)).dimMode).toBe('peel')
+})
+
+test('c7_fallback_dimming: a weak device dims with opaque/alpha blending, still accent + dimmed', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 }))
   await open(page, 'knee_ap')
   await mode(page, 'side_by_side')
   const d = await debug(page)
-  expect(d.dimMode).toBe('alpha')
-  expect((await pixel(page, d.probe)).accent, 'region accent in the fallback').toBeGreaterThan(ACCENT_MIN)
+  expect(d.dimMode).toBe('opaque')
+  expect((await pixel(page, 'probe')).accent, 'region accent in the fallback').toBeGreaterThan(ACCENT_MIN)
   await camera(page, 'whole')
   const w = await debug(page)
-  const dim = await pixel(page, w.dimProbe)
+  const dim = await pixel(page, 'dimProbe')
   expect(dim.accent).toBeLessThan(ACCENT_MIN / 2)
   expect(dim.luma, `dimmed pixel ${dim.rgb}`).toBeLessThan(150)
   await shot(page, 'c7_fallback_dimming')
@@ -430,10 +480,10 @@ test('c5_display_only: toggles change the view; brightness/contrast never change
   await expect(page.locator('[data-testid="xray-panel"] img')).toHaveAttribute('style', /brightness\(1\.4\).*contrast\(1\.6\)/)
   // skeleton show/hide
   const d = await debug(page)
-  expect((await pixel(page, d.probe)).accent).toBeGreaterThan(ACCENT_MIN)
+  expect((await pixel(page, 'probe')).accent).toBeGreaterThan(ACCENT_MIN)
   await page.getByTestId('xray-skeleton-toggle').uncheck()
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-  expect((await pixel(page, d.probe)).accent).toBeLessThan(ACCENT_MIN / 2)
+  expect((await pixel(page, 'probe')).accent).toBeLessThan(ACCENT_MIN / 2)
   await page.getByTestId('xray-skeleton-toggle').check()
   // modes
   await mode(page, 'xray_only')

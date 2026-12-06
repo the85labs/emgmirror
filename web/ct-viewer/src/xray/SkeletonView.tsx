@@ -62,8 +62,16 @@ export interface SkeletonDebug extends XrayDebug {
   /** C7: ms from the start of the GLB load to the first full frame (mark taken in ModelView), null until then */
   modelReadyMs: number | null
   triangles: number | null
-  /** C7: 'peel' = depth-peeled translucency (default); 'alpha' = the opaque/alpha fallback for weak devices */
-  dimMode: 'peel' | 'alpha'
+  /** C7: 'peel' = depth-peeled translucency (default); 'opaque' = the opaque/alpha fallback for weak devices */
+  dimMode: 'peel' | 'opaque'
+  /** C7: GLB download + parse + shaders + first frame (ModelView's own mark) */
+  glbMs: number | null
+  /** C7: mean frame interval (ms) over the last measureFrames() run */
+  avgFrameMs: number | null
+  /** C7: the GPU the browser reports (WEBGL_debug_renderer_info), else 'unknown' */
+  gl: { renderer: string; maxTextureSize: number | 'unknown' }
+  /** C7: rotate the camera continuously for ms (default 3000) and resolve with the mean frame interval */
+  measureFrames: (ms?: number) => Promise<number>
 }
 
 const MEDIA_REDUCED = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
@@ -91,6 +99,8 @@ export default function SkeletonView(props: {
   manifest: XrayReferenceManifest
   image: XrayImage
   mode: XrayMode
+  /** C7: performance.now() when the view unlocked (Confirm tapped); modelReadyMs counts from here */
+  t0?: number
 }) {
   const { base, manifest, image, mode } = props
   const highlight = image.highlight
@@ -282,6 +292,10 @@ export default function SkeletonView(props: {
     modelReadyMs: null,
     triangles: null,
     dimMode: 'peel',
+    glbMs: null,
+    avgFrameMs: null,
+    gl: { renderer: 'unknown', maxTextureSize: 'unknown' },
+    measureFrames: async () => 0,
   }
   const live = useRef({ geom, probes, planeOn, mirrored, focus, mode })
   live.current = { geom, probes, planeOn, mirrored, focus, mode }
@@ -302,7 +316,7 @@ export default function SkeletonView(props: {
     d.view = view
     d.camera = camView
     d.ready = ready
-    d.dimMode = fastDim ? 'alpha' : 'peel'
+    d.dimMode = fastDim ? 'opaque' : 'peel'
     d.planeMesh = !!xrayPlane
     d.planeAspect = xrayPlane ? xrayPlane.width / xrayPlane.height : null
     d.planeMirrored = xrayPlane ? xrayPlane.mirrored : null
@@ -320,7 +334,7 @@ export default function SkeletonView(props: {
     }
   })
 
-  const onFrame = useCallback((camera: THREE.PerspectiveCamera, size: { width: number; height: number }) => {
+  const onFrame = useCallback((camera: THREE.PerspectiveCamera, size: { width: number; height: number }, appliedFocusSeq: number) => {
     // C7: a slow stretch of continuous frames (under 10 fps, six in a row) switches to the cheap dimming pass
     const now = performance.now()
     const clk = frameClock.current
@@ -333,7 +347,7 @@ export default function SkeletonView(props: {
         setFastDim(true)
       }
     }
-    const { geom, probes, planeOn, mirrored, focus, mode } = live.current
+    const { geom, probes, planeOn, mirrored, mode } = live.current
     const wrap = wrapRef.current
     if (!wrap || !geom) return
     const r = wrap.getBoundingClientRect()
@@ -350,7 +364,7 @@ export default function SkeletonView(props: {
     }
     if (!TEST_HOOKS) return
     const d = dbg.current!
-    d.frameSeq = focus?.seq ?? 0
+    d.frameSeq = appliedFocusSeq // the framing this frame was really drawn with
     if (mode === 'xray_only') return
     // D1: the on-screen rectangle of the highlighted bones (focus parts), clipped to the 3D view
     let rect: Rect | null = null
@@ -371,14 +385,59 @@ export default function SkeletonView(props: {
     d.uvToScreen = (u, t) => (planeOn && geom.plane ? project(planePoint(geom.plane, u, t, !!mirrored)) : null)
   }, [])
 
-  const onEngine = useCallback((e: ModelEngine | null) => setEngine(e), [])
+  const invalidateRef = useRef<() => void>(() => {})
+  const onInvalidate = useCallback((fn: () => void) => {
+    invalidateRef.current = fn
+  }, [])
+  const onEngine = useCallback((e: ModelEngine | null) => {
+    setEngine(e)
+    if (!TEST_HOOKS || !e || !dbg.current) return
+    const d = dbg.current
+    // C7 measurement set for the real-phone run (test-hook builds only)
+    try {
+      const ctx = e.renderer.getContext()
+      const ext = ctx.getExtension('WEBGL_debug_renderer_info')
+      d.gl = {
+        renderer: ext ? String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : 'unknown',
+        maxTextureSize: Number(ctx.getParameter(ctx.MAX_TEXTURE_SIZE)) || 'unknown',
+      }
+    } catch {
+      d.gl = { renderer: 'unknown', maxTextureSize: 'unknown' }
+    }
+    d.measureFrames = (ms = 3000) =>
+      new Promise<number>((resolve) => {
+        const cam = e.camera
+        const c = e.bounds.getCenter(new THREE.Vector3())
+        const start = performance.now()
+        let last = start
+        let n = 0
+        let total = 0
+        const tick = () => {
+          const now = performance.now()
+          total += now - last
+          n += 1
+          last = now
+          const off = cam.position.clone().sub(c).applyAxisAngle(Y_UP, 0.01)
+          cam.position.copy(c).add(off)
+          cam.lookAt(c)
+          invalidateRef.current()
+          if (now - start < ms) requestAnimationFrame(tick)
+          else {
+            d.avgFrameMs = Math.round((total / Math.max(1, n)) * 10) / 10
+            resolve(d.avgFrameMs)
+          }
+        }
+        requestAnimationFrame(tick)
+      })
+  }, [props.t0])
   const onLoaded = useCallback((info: { ms: number; triangles: number }) => {
     if (TEST_HOOKS) {
-      dbg.current!.modelReadyMs = Math.round(info.ms)
+      dbg.current!.glbMs = Math.round(info.ms)
+      dbg.current!.modelReadyMs = Math.round(props.t0 !== undefined ? performance.now() - props.t0 : info.ms)
       dbg.current!.triangles = info.triangles
     }
     setReady(true)
-  }, [])
+  }, [props.t0])
   const noop = useCallback(() => {}, [])
   const preset = useMemo(() => ({ name: 'anterior' as const, seq: 0 }), [])
 
@@ -447,6 +506,7 @@ export default function SkeletonView(props: {
                   xrayPlane={xrayPlane}
                   fastDimming={fastDim}
                   onEngine={onEngine}
+                  onInvalidate={onInvalidate}
                   onFrame={onFrame}
                 />
               </Suspense>
