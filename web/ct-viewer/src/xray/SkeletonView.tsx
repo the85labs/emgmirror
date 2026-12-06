@@ -4,6 +4,7 @@ import { join, normalise, type Manifest, type Structure } from '../lib/manifest'
 import { TEST_HOOKS, exposeTestHook } from '../lib/testHooks'
 import type { ModelEngine, XrayPlaneSpec } from '../model/engine'
 import type { FocusRequest, StructureState } from '../model/ModelView'
+import { DEFAULT_CLIP } from '../model/clip'
 import { XRAY_COPY } from './copy'
 import type { XrayDebug, XrayImage, XrayReferenceManifest } from './contract'
 import {
@@ -64,7 +65,7 @@ const MEDIA_NARROW = typeof matchMedia === 'function' ? matchMedia('(max-width: 
 
 const NO_MEASURE: THREE.Vector3[] = []
 const NO_ERASE: { index: number; center: THREE.Vector3; radius: number }[] = []
-const NO_CLIP = { enabled: false } as never
+const NO_CLIP = DEFAULT_CLIP // mode 'off': no cut in the X-ray view
 const WINDOW = { centre: 400, width: 1800 }
 
 /**
