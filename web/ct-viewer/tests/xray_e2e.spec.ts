@@ -133,7 +133,7 @@ test('e9_phone_photo: a JPEG with GPS is accepted, the display PNG has no EXIF, 
 // The main demo path is a phone photo of a film (decisions D-012/D-013): a film on a table, against a light box or a
 // screen, with glare, tilted, with an edge cropped, and a portrait photo stored sideways with EXIF Orientation 6.
 // Photos carry no tags, so every one must arrive at the form with Body area and Side empty.
-for (const scene of ['table', 'lightbox', 'screen', 'glare', 'tilt', 'cropped', 'exif_rotated']) {
+for (const scene of ['table', 'lightbox', 'screen', 'glare', 'tilt', 'cropped', 'exif_rotated', 'large']) {
   test(`e9_phone_photo (${scene}): accepted, no EXIF in the display image, body area and side are asked`, async ({ page }) => {
     const { job } = await upload(page, files[`photo_${scene}`])
     expect(job).not.toBeNull()
@@ -145,8 +145,9 @@ for (const scene of ['table', 'lightbox', 'screen', 'glare', 'tilt', 'cropped', 
     for (const marker of ['eXIf', 'Exif', 'GPS', 'SYNTHETIC CAMERA']) expect(png.includes(Buffer.from(marker, 'latin1')), marker).toBe(false)
     test.skip(manifest?.kind !== 'xray_reference', `v2 manifest ${NEEDS_X3B}; got kind ${manifest?.kind}`)
     const dims = manifest.images[0].dimensions
-    // the scene is 1600 x 1200 (landscape); the EXIF-rotated file is stored 1200 x 1600 and must be turned back
-    expect(dims, 'the photo is shown the way the phone saw it').toEqual({ rows: 1200, columns: 1600 })
+    // the scenes are 1600 x 1200 (landscape), the 12 MP one 4032 x 3024; the EXIF-rotated file is stored 1200 x 1600
+    // and must be turned back (the display long edge stays under the 4096 cap, so nothing is scaled)
+    expect(dims, 'the photo is shown the way the phone saw it').toEqual(scene === 'large' ? { rows: 3024, columns: 4032 } : { rows: 1200, columns: 1600 })
     await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 30_000 })
     await expect(page.getByTestId('confirm-region')).toHaveValue('')
     await expect(page.getByTestId('confirm-view')).toHaveValue('')

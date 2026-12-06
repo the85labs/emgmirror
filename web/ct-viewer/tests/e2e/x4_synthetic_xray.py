@@ -179,6 +179,11 @@ def photo_scenarios(out: Path) -> dict[str, str]:
     made = {s: str(save_photo(photo_scene("knee", s), out / f"photo_knee_{s}.jpg")) for s in PHOTO_SCENES}
     sideways = photo_scene("knee", "table").transpose(Image.ROTATE_90)  # pixels stored rotated, tag says "turn it back"
     made["exif_rotated"] = str(save_photo(sideways, out / "photo_knee_exif_rotated.jpg", orientation=6))
+    # a 12-megapixel phone photo (4032 x 3024) with sensor-like noise, so the file size is realistic (a few MB)
+    big = photo_scene("knee", "lightbox").resize((4032, 3024), Image.BICUBIC)
+    noise = np.random.default_rng(11).normal(0, 7, (3024, 4032, 1))
+    big = Image.fromarray(np.clip(np.asarray(big).astype(float) + noise, 0, 255).astype(np.uint8))
+    made["large"] = str(save_photo(big, out / "photo_knee_large.jpg"))
     return made
 
 
