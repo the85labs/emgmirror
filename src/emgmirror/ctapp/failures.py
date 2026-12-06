@@ -28,6 +28,13 @@ MODEL_UNAVAILABLE = "model_unavailable"
 INTERNAL = "internal"
 CLASSES = (INPUT_REFUSED, OUT_OF_MEMORY, TIMEOUT, MODEL_UNAVAILABLE, INTERNAL)
 
+# Additive ``error_code`` (ANN-67): a stable reason inside ``input_refused`` for X-ray uploads.
+XRAY_ONE_AT_A_TIME = "xray_one_at_a_time"  # E11: more than one image
+XRAY_UNREADABLE_CODE = "xray_unreadable"  # E8: the image cannot be decoded
+XRAY_VOLUME = "xray_volume"  # E5: a CT / MR volume or slice where an X-ray was expected
+XRAY_ZIP_OTHER_FILES = "xray_zip_other_files"  # product rule 3 Dec: an X-ray ZIP with other files in it
+ERROR_CODES = (XRAY_ONE_AT_A_TIME, XRAY_UNREADABLE_CODE, XRAY_VOLUME, XRAY_ZIP_OTHER_FILES)
+
 ACTION_DIFFERENT_SERIES = "Upload a different series."
 ACTION_RETRY_OR_SMALLER = "Retry later, or upload a smaller series."
 ACTION_RETRY_LATER = "Retry later."
@@ -47,12 +54,14 @@ _MODEL = re.compile(
 class JobFailure(Exception):
     """A classified job failure; ``str()`` is the user-facing message."""
 
-    def __init__(self, error_class: str, message: str, action: str | None = None):
+    def __init__(self, error_class: str, message: str, action: str | None = None, error_code: str | None = None):
         assert error_class in CLASSES, error_class
+        assert error_code is None or error_code in ERROR_CODES, error_code
         super().__init__(message)
         self.error_class = error_class
         self.message = message
         self.action = action
+        self.error_code = error_code
 
     @property
     def retryable(self) -> bool:
@@ -60,8 +69,29 @@ class JobFailure(Exception):
         return self.error_class != INPUT_REFUSED
 
     def status(self) -> dict:
-        return {"error": self.message[:400], "error_class": self.error_class, "action": self.action,
-                "retryable": self.retryable}
+        out = {"error": self.message[:400], "error_class": self.error_class, "action": self.action,
+               "retryable": self.retryable}
+        if self.error_code:  # additive (ANN-67): a stable reason the viewer keys its copy on
+            out["error_code"] = self.error_code
+        return out
+
+
+def xray_error_code(message: str) -> str | None:
+    """The stable X-ray reason code for an intake refusal message (ANN-67 E5 / E8 / E11, ZIP with other files).
+
+    The intake messages are fixed sentences (``emgmirror.ctapp.intake`` / ``modality``), so they map one to one."""
+    from emgmirror.ctapp import intake, modality, xray_result
+
+    if message.startswith(intake.XRAY_UNREADABLE.rstrip(".")) or message.startswith("We couldn't read the image"):
+        return XRAY_UNREADABLE_CODE
+    if (message.startswith("This ZIP holds") or message == modality.XRAY_MESSAGE
+            or message == xray_result.ONE_AT_A_TIME_MESSAGE):
+        return XRAY_ONE_AT_A_TIME
+    if message == modality.XRAY_VOLUME_MESSAGE or message.startswith("This DICOM file is a single CT or MRI slice"):
+        return XRAY_VOLUME
+    if message == xray_result.ZIP_OTHER_FILES_MESSAGE:
+        return XRAY_ZIP_OTHER_FILES
+    return None
 
 
 def refused(message: str) -> JobFailure:
@@ -109,7 +139,9 @@ def classify_exception(exc: BaseException, job: str) -> JobFailure:
     if isinstance(exc, JobFailure):
         return exc
     if isinstance(exc, ValueError):  # intake: X-ray coming soon, unsupported file, unreadable volume, ...
-        return refused(str(exc) or "The upload could not be read.")
+        failure = refused(str(exc) or "The upload could not be read.")
+        failure.error_code = xray_error_code(failure.message)
+        return failure
     if isinstance(exc, zipfile.BadZipFile):
         return refused("The ZIP archive could not be read.")
     if isinstance(exc, MemoryError):

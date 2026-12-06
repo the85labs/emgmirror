@@ -272,7 +272,9 @@ def test_description_with_a_name_stores_only_the_suggestion_ids(jobs, monkeypatc
     want = {"suggested_region": "knee", "suggested_view": "LAT", "suggested_side": "R", "source": "description_hint"}
     info = json.loads((d / "intake.json").read_text())
     manifest = json.loads((d / "result" / "manifest.json").read_text())
-    assert info["xray"]["description_hint"] == want and manifest["xray"]["description_hint"] == want
+    assert info["xray"]["description_hint"] == want
+    # v2 manifest (ANN-67): the hint surfaces as the resolver's `suggested`, ids only
+    assert manifest["images"][0]["prefill"]["suggested"] == {"region": "knee", "view": "LAT", "side": "R"}
     # a suggestion never fills the tag fields
     assert info["xray"]["BodyPartExamined"] is None and info["xray"]["ImageLaterality"] is None
     assert_no_phi(d, skip_upload=False, extra=["RAVI", "KUMAR", "KNEE LAT RT"])
@@ -642,14 +644,16 @@ def test_server_xray_job_finishes_without_segmentation(jobs, monkeypatch, mod):
     assert st["step"] == server.STEPS[-1]
     assert _MustNotRun.calls == 0 and preview == []
     m = json.loads((d / "result" / "manifest.json").read_text())
-    assert m["version"] == 1 and m["kind"] == "xray_2d" and m["modality"] == mod
-    assert m["image"] == "xray.png" and (d / "result" / "xray.png").is_file()
-    assert m["dimensions"] == {"rows": ROWS, "columns": COLS}
-    assert m["pixel_spacing_mm"] == [0.15, 0.2] and m["pixel_spacing_source"] == "PixelSpacing"
+    # ANN-67: the result is the v2 `xray_reference` manifest (tests/test_ctapp_xray_confirm.py covers it in full)
+    assert m["version"] == 2 and m["kind"] == "xray_reference" and m["modality"] == mod
+    img = m["images"][0]
+    assert img["file"] == "xray.png" and (d / "result" / "xray.png").is_file()
+    assert img["dimensions"] == {"rows": ROWS, "columns": COLS}
+    assert img["aspect"] == {"pixel_spacing_mm": [0.15, 0.2], "source": "PixelSpacing"}
     assert m["reference_anatomy"]["patient_specific_3d"] is False
     assert "not the patient's own anatomy" in m["reference_anatomy"]["note"]
     assert m["processing"]["segmentation"] == "skipped" and m["structures"] == []
-    assert m["xray"]["BodyPartExamined"] == "KNEE" and m["xray"]["ImageLaterality"] == "L"
+    assert img["prefill"]["region"] == "knee" and img["prefill"]["side"] == "L"
     # the original upload (with its identifying tags) is gone; nothing left in the job folder names the patient
     assert not list(d.glob("upload.*"))
     files = assert_no_phi(d, skip_upload=False)
@@ -663,7 +667,9 @@ def test_server_png_job(jobs, monkeypatch):
     server._process(job)
     assert json.loads((d / "status.json").read_text())["state"] == "done"
     m = json.loads((d / "result" / "manifest.json").read_text())
-    assert m["modality"] == "XR" and m["pixel_spacing_mm"] is None and m["dimensions"] == {"rows": 20, "columns": 30}
+    img = m["images"][0]
+    assert m["modality"] == "XR" and img["aspect"]["pixel_spacing_mm"] is None
+    assert img["dimensions"] == {"rows": 20, "columns": 30}
 
 
 def test_server_unreadable_xray_is_input_refused(jobs, monkeypatch, capsys):
