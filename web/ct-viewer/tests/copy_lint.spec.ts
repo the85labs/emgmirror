@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { ABOUT_COPY, ERROR_COPY, WARNING_COPY, XRAY_COPY } from '../src/xray/copy'
+import { CONFIRM_COPY, VIEW_NAMES } from '../src/xray/confirmCopy'
 import { openXrayFixture } from './xrayHelpers'
 
 // ANN-67 D5 copy lint (X6). X-ray-mode strings (UI, alt text, marketing copy) must not use these words or phrases
@@ -58,6 +59,12 @@ test('d5_copy_lint: every exported X-ray copy string is clean', () => {
   expect(lint(all)).toEqual([])
 })
 
+test('d5_copy_lint: the confirm form\'s own copy (confirmCopy.ts, X4) is clean, with the same allow-list', () => {
+  const form = [...strings(CONFIRM_COPY), ...strings(VIEW_NAMES)]
+  expect(form.length).toBeGreaterThan(15)
+  expect(lint(form)).toEqual([])
+})
+
 test('d5_copy_lint: the photo strings (P1 flip, P4 HEIC) are exact, lint-clean and not allow-listed', () => {
   expect(XRAY_COPY.photoOrientationNote).toBe('Orientation not checked. If left and right look swapped, tap Flip.')
   expect(XRAY_COPY.flipImage).toBe('Flip image')
@@ -76,7 +83,13 @@ test('d5_copy_lint: the allow-list is exactly D1 and D2 as they are in copy.ts',
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
 
-for (const fixture of ['knee_ap', 'knee_ap_unconfirmed', 'x6_f1_elbow', 'x6_e9_photo', 'x6_e6_multiframe', 'x6_d4_side_override']) {
+// The view fixtures (X6) and the confirm form in its own states (X4: PNG without tags, SKULL, laterality U, a
+// description-only suggestion), so every string the user can see in each state is linted.
+const FIXTURES = [
+  'knee_ap', 'knee_ap_unconfirmed', 'x6_f1_elbow', 'x6_e9_photo', 'x6_e6_multiframe', 'x6_d4_side_override',
+  'x4_e1_png', 'x4_e2_skull', 'x4_e3_knee_u', 'x4_a3_suggestion',
+]
+for (const fixture of FIXTURES) {
   test(`d5_copy_lint: rendered X-ray text, alt text and labels are clean (${fixture})`, async ({ page }) => {
     await openXrayFixture(page, fixture)
     await expect(page.getByTestId('xray-reference')).toBeVisible()
@@ -88,7 +101,13 @@ for (const fixture of ['knee_ap', 'knee_ap_unconfirmed', 'x6_f1_elbow', 'x6_e9_p
         )
         return [root.innerText, ...attrs, document.title]
       })
-    expect(lint(await collect())).toEqual([])
+    const seen = await collect()
+    // the lint must really have seen the confirm form's copy in the form states (not an empty page)
+    if (fixture.startsWith('x4_') || fixture === 'knee_ap_unconfirmed') {
+      expect(seen.join('\n')).toContain(CONFIRM_COPY.bodyArea)
+      expect(seen.join('\n')).toContain(CONFIRM_COPY.confirm)
+    }
+    expect(lint(seen)).toEqual([])
     const badge = page.getByTestId('xray-badge')
     if (await badge.count()) {
       await badge.click()
