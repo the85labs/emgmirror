@@ -250,6 +250,16 @@ before coding.
 | Phone photo of a film or screen | Accept as PNG/JPEG; always ask region/side | Plus the general note that photos may be distorted |
 | `BurnedInAnnotation` = YES, or unknown | Accept; show a warning before display | "This image may have names or details printed on it." |
 
+**Demo limits (ANN-67, product decisions 6 Dec):** one image per upload (E11; the multi-image rows above are
+post-demo). No crop, rotate or deskew tool (P6): a tilted or cropped photo is shown as it is. Photos (PNG/JPEG)
+are never orientation-checked: every plane view says "Orientation not checked. If left and right look swapped,
+tap Flip." and offers **Flip image**, which mirrors the image only; the highlighted side always follows the side
+the user confirmed (P1). iPhone HEIC photos are refused with a request to share them as JPEG or PNG (P4).
+
+**Implementation (ANN-67):** the confirm form reads the body areas from `GET /api/xray/regions`, built from
+`src/emgmirror/ctapp/xray_regions.json`; the viewer keeps no copy of the vocabulary. `POST
+/api/jobs/{job}/xray/confirm` stores each confirm in `intake.json` (`xray_confirmed`, `xray_confirm_history`).
+
 ## 5. Input contract
 
 ### Accepted inputs

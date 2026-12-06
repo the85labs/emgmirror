@@ -54,6 +54,9 @@ def vocabulary_payload() -> dict:
             "laterality": r["laterality"],  # "required": the form asks for a side; "none": no side
             "bones_template": bones,  # "{s}" is "left" / "right"; see xray_regions.bones()
             "dimmed_bones": [b["id"] for b in r["reference_bones"] if isinstance(b, dict) and b.get("dimmed")],
+            # the part of a long bone the viewer's camera frames ("distal" / "proximal" / "acetabulum"), by id
+            # template; framing only, the whole bone is still highlighted
+            "focus": {b["id"]: b["focus"] for b in r["reference_bones"] if isinstance(b, dict) and b.get("focus")},
             "typical_views": list(r.get("typical_views", [])),
             "partial": r["id"] == "elbow",  # F1: the reference elbow is incomplete
         })

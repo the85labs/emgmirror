@@ -1,15 +1,69 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { join, type Manifest } from '../lib/manifest'
+import { XRAY_COPY as C, XRAY_NOTICE_COPY } from '../ui/copy'
+import { confirmXray, jobOf, orientationRow, physicalAspect, storedConfirms, xrayImage, xrayInfo, type Choice, type Confirmed } from './api'
+import { loadVocabulary, type Vocabulary } from './vocab'
+import XrayConfirm from './XrayConfirm'
+import XrayViewer from './XrayViewer'
+import './xray.css'
 
-/** Minimal result view for a single X-ray (`kind: "xray_2d"`, ANN-65): the display image with a "2D X-ray" label.
- * The reference-skeleton view is a later story (ANN-67). */
-export default function XrayResult({ base, manifest }: { base: string; manifest: Manifest }) {
+/**
+ * Result page of a single X-ray (`kind: "xray_2d"`): the confirm form first (ANN-67 §A), then, only after Confirm,
+ * the reference skeleton with the region highlighted and the X-ray image (§B-§D). One flow and one skeleton for
+ * everyone: there is no role choice. The body areas come from the server (`GET /api/xray/regions`), the one
+ * vocabulary the resolver also reads. A reload after Confirm reopens the confirmed view (the manifest keeps it).
+ */
+export default function XrayResult({ base, manifest, job }: { base: string; manifest: Manifest; job?: string | null }) {
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
-  const image = typeof manifest.image === 'string' ? manifest.image : 'xray.png'
-  const dims = manifest.dimensions
-  const warnings = manifest.warnings ?? []
+  const x = xrayInfo(manifest)
+  const image = xrayImage(manifest)
+  const imageUrl = join(base, image.file)
+  const jobId = jobOf(base, job ?? null)
+  const codes = x.notices ?? []
+  // general notices (E6, E7, E9, E10) shown before display, from the server codes; older results list plain warnings
+  const notices = useMemo(() => {
+    const out = codes.map((c) => XRAY_NOTICE_COPY[c]).filter((s): s is string => !!s)
+    if (!x.notices) for (const w of manifest.warnings ?? []) if (!out.includes(w)) out.push(w)
+    if (x.is_photo && !out.includes(C.e9PhonePhoto) && !x.notices) out.push(C.e9PhonePhoto)
+    return out
+  }, [codes, x.notices, x.is_photo, manifest.warnings])
+  const orientationMissing = x.notices ? codes.includes('orientation_missing') : !orientationRow(x).row
+  const stored = useMemo(() => storedConfirms(manifest), [manifest])
+  const [confirmed, setConfirmed] = useState<Confirmed | null>(stored.confirmed)
+  const [history, setHistory] = useState<Confirmed[]>(stored.history)
+  const [vocab, setVocab] = useState<Vocabulary | null>(null)
+  const [vocabFailed, setVocabFailed] = useState(false)
+  const fetchVocab = useCallback(() => {
+    setVocabFailed(false)
+    loadVocabulary().then(setVocab, () => setVocabFailed(true))
+  }, [])
+  useEffect(fetchVocab, [fetchVocab])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function save(c: Choice) {
+    setBusy(true)
+    setError(null)
+    try {
+      if (!c.region) {
+        // out of MVP (E2): nothing to place on the body, so nothing is recorded; the image is shown side by side
+        const local: Confirmed = { ...c, by: 'user', at: new Date().toISOString() }
+        setConfirmed(local)
+      } else {
+        if (!jobId) throw new Error('')
+        const r = await confirmXray(jobId, c)
+        setConfirmed(r.xray_confirmed)
+        setHistory((h) => [...h, r.xray_confirmed]) // the server appends the same entry to intake.json
+      }
+    } catch (e) {
+      setError((e as Error).message || C.confirmFailed)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="xray-result" data-testid="xray-result">
       <header>
@@ -17,22 +71,57 @@ export default function XrayResult({ base, manifest }: { base: string; manifest:
         <span className="xray-ruo">For research and education only.</span>
       </header>
       <main id="main">
-        {warnings.length > 0 && (
+        {notices.length > 0 && !confirmed && (
           <ul className="xray-warnings" role="note" aria-label="Notes about this image" data-testid="scan-warnings">
-            {warnings.map((w, i) => (
-              <li key={`${i}-${w}`}>{w}</li>
+            {notices.map((w) => (
+              <li key={w}>{w}</li>
             ))}
           </ul>
         )}
-        <figure>
-          <img src={join(base, image)} alt="Your X-ray (display copy)" width={dims?.columns} height={dims?.rows} />
-          <figcaption>
-            Your X-ray{manifest.modality ? ` (${manifest.modality})` : ''}, shown as a 2D image. No 3D model is built from an X-ray.
-          </figcaption>
-        </figure>
-        {manifest.reference_anatomy?.note && <p className="xray-note">{manifest.reference_anatomy.note}</p>}
+        {!vocab ? (
+          vocabFailed ? (
+            <div className="xc" role="alert" data-testid="xray-vocab-failed">
+              <p>{C.vocabFailed}</p>
+              <button type="button" onClick={fetchVocab}>
+                {C.retry}
+              </button>
+            </div>
+          ) : (
+            <p className="xray-note" role="status">
+              {C.vocabLoading}
+            </p>
+          )
+        ) : !confirmed ? (
+          <>
+            <XrayConfirm
+              vocab={vocab}
+              imageUrl={imageUrl}
+              xray={x}
+              notices={codes}
+              busy={busy}
+              error={error}
+              onConfirm={(v) => void save({ ...v, flipped: false })}
+            />
+            {manifest.reference_anatomy?.note && <p className="xray-note">{manifest.reference_anatomy.note}</p>}
+          </>
+        ) : (
+          <XrayViewer
+            vocab={vocab}
+            imageUrl={imageUrl}
+            aspect={physicalAspect(manifest)}
+            orientation={orientationRow(x)}
+            isPhoto={!!x.is_photo}
+            orientationMissing={orientationMissing}
+            notices={notices}
+            confirmed={confirmed}
+            history={history}
+            busy={busy}
+            error={error}
+            onChange={(c) => void save(c)}
+          />
+        )}
         <p className="xray-note">
-          <a href="/">Upload another scan</a>
+          <a href="/">{C.uploadAnother}</a>
         </p>
       </main>
     </div>

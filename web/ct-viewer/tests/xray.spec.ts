@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import zlib from 'node:zlib'
+import { VOCABULARY } from './xray_helpers'
 
 // ANN-65: a single X-ray (DICOM, PNG or JPEG) shows the burned-in text warning before anything is uploaded, then
 // uploads under a generic name; an `xray_2d` result opens as a labelled 2D image. The job API and result folder are
@@ -94,7 +95,7 @@ test('a DICOM X-ray file also gets the warning; the CT / MRI choice is unchanged
   await expect(page.getByRole('radio', { name: 'MRI' })).toBeChecked()
 })
 
-test('an xray_2d result opens as a labelled 2D image', async ({ page }) => {
+test('an xray_2d result opens as a labelled 2D image on the confirm form', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const manifest = {
@@ -114,6 +115,7 @@ test('an xray_2d result opens as a labelled 2D image', async ({ page }) => {
     study: { study_date: null, series_description: 'Uploaded X-ray', study_hash: JOB.slice(0, 12) },
   }
   await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill({ json: { state: 'done', step: 'done' } }))
+  await page.route('**/api/xray/regions', (r) => r.fulfill({ json: VOCABULARY })) // the server's GET /api/xray/regions
   await page.route((url) => url.pathname.startsWith('/r/'), (r) => {
     const name = new URL(r.request().url()).pathname.split('/').pop()!
     if (name === 'manifest.json') return r.fulfill({ json: manifest })
@@ -123,7 +125,9 @@ test('an xray_2d result opens as a labelled 2D image', async ({ page }) => {
   await page.goto(`./?result=/r/&job=${JOB}`)
   const view = page.getByTestId('xray-result')
   await expect(view.getByText('2D X-ray', { exact: true })).toBeVisible()
-  const img = view.getByRole('img', { name: 'Your X-ray (display copy)' })
+  // ANN-67: the result opens on the confirm form with a thumbnail (a manifest written before ANN-67, without
+  // `xray.resolved`, still opens: nothing is pre-filled)
+  const img = view.getByRole('img', { name: 'Your X-ray (small preview)' })
   await expect(img).toBeVisible()
   await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(48)
   await expect(view.getByTestId('scan-warnings')).toContainText('names or details printed on it')

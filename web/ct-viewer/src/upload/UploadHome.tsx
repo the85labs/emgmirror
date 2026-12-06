@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
+import { xrayUploadRefusal } from '../xray/uploadChecks'
 
 type Phase =
   | { kind: 'idle' }
@@ -194,6 +195,8 @@ export default function UploadHome() {
 
   async function start(files: File[], fromFolder: boolean, xrayConfirmed = false) {
     if (!files.length) return
+    const refused = xrayUploadRefusal(files, fromFolder) // ANN-67: HEIC photos, several photos at once
+    if (refused) return setPhase({ kind: 'failed', message: refused })
     // an X-ray: show the burned-in text warning first; the upload starts when the user confirms
     if (isXrayUpload(files, fromFolder) && !xrayConfirmed) {
       setPhase({ kind: 'xray', file: files[0] })

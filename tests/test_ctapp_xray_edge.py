@@ -492,6 +492,10 @@ def test_regions_vocabulary(client):
     assert "vertebra_l6" in lumbar["bones_template"]
     assert [v["id"] for v in doc["views"]] == ["AP", "PA", "LAT", "OBL", "OTHER"]
     assert [s["id"] for s in doc["sides"]] == ["L", "R", "B"]
+    # the viewer reads this payload only (no copy of the vocabulary file): framing hints and context bones too
+    assert knee["focus"] == {"femur_{s}": "distal", "tibia_{s}": "proximal", "fibula_{s}": "proximal"}
+    chest = next(x for x in doc["regions"] if x["id"] == "chest")
+    assert "vertebra_t1" in chest["dimmed_bones"] and set(chest["dimmed_bones"]) <= set(chest["bones_template"])
 
 
 @pytest.fixture
