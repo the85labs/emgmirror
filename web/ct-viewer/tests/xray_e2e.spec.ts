@@ -5,15 +5,10 @@ import path from 'node:path'
 import { py, shot, startUploadServer, type UploadServer } from './e2e/server'
 
 // ANN-67 X4 end to end: real synthetic files are uploaded through the upload page to the REAL server
-// (tests/e2e/server.ts, the ANN-74 harness): E5 (CT/MR in the X-ray flow), E8 (undecodable), E9 (phone photo),
-// E11 (several X-rays), plus the confirm happy path. Inputs come from tests/e2e/x4_synthetic_xray.py until X3b's
-// scripts/make_synthetic_xray.py lands (design §5e). Synthetic only: "TEST^SYNTHETIC", no dates.
-//
-// Parts that need X3b's server work (error_code, the v2 `xray_reference` manifest, the confirm PUT, deleting a refused
-// job) check for it at run time: without it the test is SKIPPED with the reason, never passed. After integration
-// (X3b/X6 → X4) they run in full.
-
-type Inputs = Record<string, string> & { knee_dx: string; three_dx_zip: string; photo_gps: string; corrupt_png: string; ct_slice: string }
+// (tests/e2e/server.ts, the ANN-74 harness). Covers E5 (CT/MR in the X-ray flow), E8 (undecodable), E9 (phone photos:
+// the demo's MAIN path, per scene), E11 (several X-rays) and the confirm happy path.
+// Every X-ray input comes from scripts/make_synthetic_xray.py (X3b / P2); the one CT slice from tests/e2e/x4_ct_slice.py.
+// Synthetic only: fixed dummy names, no dates, no real images.
 
 const COPY = {
   e5: 'This looks like a CT or MRI scan, not an X-ray.',
@@ -21,20 +16,48 @@ const COPY = {
   e9: 'Photos of X-ray films can be distorted.',
   e11: 'One X-ray at a time for now. Upload the next one after this.',
 }
-const NEEDS_X3B = 'needs X3b (ANN-67 server work), not on this branch yet'
+// what a phone writes into a photo's EXIF (the generator's fixed dummies): none may reach the display image
+const EXIF_MARKERS = ['eXIf', 'Exif', 'GPS', 'SyntheticPhone', 'SYNTHETIC ARTIST', 'Model X']
+
+// P3: one test per photo set-up. `size` is the WxH the photo has when displayed upright.
+const PHOTO_SCENES: { id: string; args: string[]; size?: [number, number] }[] = [
+  { id: 'table', args: ['--scene', 'table'] },
+  { id: 'lightbox', args: ['--scene', 'lightbox'] },
+  { id: 'glare', args: ['--scene', 'glare'] },
+  { id: 'tilt', args: ['--scene', 'table', '--tilt', '12'] },
+  { id: 'crop', args: ['--scene', 'table', '--crop', '15'], size: [1020, 1600] }, // 15 % of the 1200 px width is cut off
+  // a portrait shot stored sideways with EXIF Orientation 6, and a 12 megapixel photo (3000 x 4000)
+  { id: 'exif_rotated', args: ['--scene', 'table', '--exif-orientation', '6'] },
+  { id: 'large_12mpx', args: ['--scene', 'lightbox', '--size', '3000x4000'], size: [3000, 4000] },
+]
+
+type Inputs = Record<string, string>
 
 let tmp = ''
 let server: UploadServer
 let base = ''
-let files: Inputs
+let files: Inputs = {}
 let ctZip = ''
 
 test.describe.configure({ mode: 'serial' })
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
 
+/** Write one input with scripts/make_synthetic_xray.py and return its path. */
+function gen(kind: string, name: string, ...args: string[]): string {
+  const out = JSON.parse(py(['scripts/make_synthetic_xray.py', tmp, kind, '--name', name, ...args, '--json']))
+  return out.files[0]
+}
+
 test.beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctapp-xray-e2e-'))
-  files = JSON.parse(py(['web/ct-viewer/tests/e2e/x4_synthetic_xray.py', tmp]))
+  files = {
+    knee_dx: gen('dx', 'knee_dx.dcm', '--image-laterality', 'none'), // no side in the file: Side is required (E3)
+    three_dx_zip: gen('zip', 'three_dx.zip', '--count', '3', '--zip-kind', 'dx'),
+    photo_gps: gen('jpeg', 'photo_gps.jpg'), // a JPEG with EXIF and GPS
+    corrupt_png: gen('corrupt-png', 'corrupt.png'),
+    ct_slice: JSON.parse(py(['web/ct-viewer/tests/e2e/x4_ct_slice.py', tmp])).ct_slice,
+  }
+  for (const s of PHOTO_SCENES) files[`photo_${s.id}`] = gen('photo', `photo_${s.id}.jpg`, ...s.args)
   ctZip = JSON.parse(py(['scripts/make_synthetic_dicom.py', path.join(tmp, 'synthetic_ct.zip'), '--json'])).zip
   server = await startUploadServer({ noSegmentation: true })
   base = server.base
@@ -74,6 +97,16 @@ async function finalStatus(job: string) {
   return (await api(`/api/jobs/${job}`)).json
 }
 
+/** The finished job's v2 manifest and its display image bytes (no EXIF/GPS may be in them). */
+async function resultOf(job: string) {
+  const manifest = (await api(`/results/${job}/manifest.json`)).json
+  expect(manifest?.kind).toBe('xray_reference')
+  const png = Buffer.from(await (await fetch(`${base}/results/${job}/${manifest.images[0].file}`)).arrayBuffer())
+  expect(png.subarray(1, 4).toString('latin1')).toBe('PNG')
+  for (const marker of EXIF_MARKERS) expect(png.includes(Buffer.from(marker, 'latin1')), `display image holds "${marker}"`).toBe(false)
+  return manifest
+}
+
 test('e5_volume_in_xray: a CT ZIP goes to the CT viewer and creates no X-ray job', async ({ page }) => {
   const { job } = await upload(page, ctZip)
   expect(job).not.toBeNull()
@@ -92,9 +125,8 @@ test('e5_volume_in_xray: one CT slice uploaded as an X-ray is refused with the C
   const st = await finalStatus(job!)
   expect(st.state).toBe('failed')
   expect(st.error_class).toBe('input_refused') // never "internal"
-  await expect(page.getByTestId('xray-reference')).toHaveCount(0)
-  test.skip(st.error_code === undefined, `error_code xray_volume ${NEEDS_X3B}; server said: ${st.error}`)
   expect(st.error_code).toBe('xray_volume')
+  await expect(page.getByTestId('xray-reference')).toHaveCount(0)
   await expect(page.getByTestId('job-failed').first().getByTestId('job-error')).toHaveText(COPY.e5, { timeout: 30_000 })
   await shot(page, 'e5_volume_in_xray')
 })
@@ -105,9 +137,8 @@ test('e8_undecodable: a corrupt PNG is refused (no server error, no 3D view)', a
   const st = await finalStatus(job!)
   expect(st.state).toBe('failed')
   expect(st.error_class).toBe('input_refused')
-  await expect(page.getByTestId('xray-reference')).toHaveCount(0)
-  test.skip(st.error_code === undefined, `error_code xray_unreadable ${NEEDS_X3B}; server said: ${st.error}`)
   expect(st.error_code).toBe('xray_unreadable')
+  await expect(page.getByTestId('xray-reference')).toHaveCount(0)
   await expect(page.getByTestId('job-failed').first().getByTestId('job-error')).toHaveText(COPY.e8, { timeout: 30_000 })
   await shot(page, 'e8_undecodable')
 })
@@ -117,45 +148,44 @@ test('e9_phone_photo: a JPEG with GPS is accepted, the display PNG has no EXIF, 
   expect(job).not.toBeNull()
   const st = await finalStatus(job!)
   expect(st.state).toBe('done')
-  const manifest = (await api(`/results/${job}/manifest.json`)).json
-  const display = manifest?.kind === 'xray_reference' ? manifest.images[0].file : (manifest?.image ?? 'xray.png')
-  const png = Buffer.from(await (await fetch(`${base}/results/${job}/${display}`)).arrayBuffer())
-  expect(png.subarray(1, 4).toString('latin1')).toBe('PNG')
-  for (const marker of ['eXIf', 'Exif', 'GPS', 'SYNTHETIC CAMERA']) expect(png.includes(Buffer.from(marker, 'latin1')), marker).toBe(false)
-  test.skip(manifest?.kind !== 'xray_reference', `v2 manifest ${NEEDS_X3B}; got kind ${manifest?.kind}`)
-  const form = page.getByTestId('xray-confirm-form')
-  await expect(form).toBeVisible({ timeout: 30_000 })
+  await resultOf(job!)
+  await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('confirm-region')).toHaveValue('')
   await expect(page.getByTestId('xray-confirm-notes')).toContainText(COPY.e9)
   await shot(page, 'e9_phone_photo')
 })
 
-// The main demo path is a phone photo of a film (decisions D-012/D-013): a film on a table, against a light box or a
-// screen, with glare, tilted, with an edge cropped, and a portrait photo stored sideways with EXIF Orientation 6.
-// Photos carry no tags, so every one must arrive at the form with Body area and Side empty.
-for (const scene of ['table', 'lightbox', 'screen', 'glare', 'tilt', 'cropped', 'exif_rotated', 'large']) {
-  test(`e9_phone_photo (${scene}): accepted, no EXIF in the display image, body area and side are asked`, async ({ page }) => {
-    const { job } = await upload(page, files[`photo_${scene}`])
+// The demo's main path (D-012/D-013): a phone photo of a film. Photos carry no tags, so every one must arrive at the
+// form with Body area, View and Side empty and required; Confirm then opens the result.
+for (const scene of PHOTO_SCENES) {
+  test(`e9_photo_${scene.id}: upload, an empty confirm form, then the result`, async ({ page }) => {
+    const { job } = await upload(page, files[`photo_${scene.id}`])
     expect(job).not.toBeNull()
     const st = await finalStatus(job!)
     expect(st.state, st.error).toBe('done')
-    const manifest = (await api(`/results/${job}/manifest.json`)).json
-    const display = manifest?.kind === 'xray_reference' ? manifest.images[0].file : (manifest?.image ?? 'xray.png')
-    const png = Buffer.from(await (await fetch(`${base}/results/${job}/${display}`)).arrayBuffer())
-    for (const marker of ['eXIf', 'Exif', 'GPS', 'SYNTHETIC CAMERA']) expect(png.includes(Buffer.from(marker, 'latin1')), marker).toBe(false)
-    test.skip(manifest?.kind !== 'xray_reference', `v2 manifest ${NEEDS_X3B}; got kind ${manifest?.kind}`)
-    const dims = manifest.images[0].dimensions
-    // the scenes are 1600 x 1200 (landscape), the 12 MP one 4032 x 3024; the EXIF-rotated file is stored 1200 x 1600
-    // and must be turned back (the display long edge stays under the 4096 cap, so nothing is scaled)
-    expect(dims, 'the photo is shown the way the phone saw it').toEqual(scene === 'large' ? { rows: 3024, columns: 4032 } : { rows: 1200, columns: 1600 })
-    await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 30_000 })
+    const manifest = await resultOf(job!)
+    // shown the way the phone saw it: an EXIF-rotated file is turned back, and nothing is scaled below the 4096 cap
+    const [w, h] = scene.size ?? [1200, 1600]
+    expect(manifest.images[0].dimensions).toEqual({ rows: h, columns: w })
+    expect(manifest.images[0].source_format).toBe('JPEG')
+
+    const form = page.getByTestId('xray-confirm-form')
+    await expect(form).toBeVisible({ timeout: 30_000 })
     await expect(page.getByTestId('confirm-region')).toHaveValue('')
     await expect(page.getByTestId('confirm-view')).toHaveValue('')
     await expect(page.getByTestId('xray-confirm-notes')).toContainText(COPY.e9)
-    await page.getByTestId('confirm-region').selectOption('knee') // a sided region: Side is shown, empty and required
+    await page.getByTestId('confirm-region').selectOption('knee') // a sided region: Side appears, empty and required
     for (const name of ['Left', 'Right', 'Both']) await expect(page.getByTestId('confirm-side').getByRole('radio', { name })).not.toBeChecked()
     await expect(page.getByTestId('confirm-submit')).toBeDisabled()
-    await shot(page, `e9_phone_photo_${scene}`)
+    await shot(page, `e9_photo_${scene.id}_form`)
+
+    await page.getByTestId('confirm-view').selectOption('AP')
+    await page.getByTestId('confirm-side').getByRole('radio', { name: 'Left' }).check()
+    await page.getByTestId('confirm-submit').click()
+    await expect(page.getByTestId('xray-reference')).toHaveAttribute('data-locked', 'false', { timeout: 30_000 })
+    const after = (await api(`/results/${job}/manifest.json`)).json
+    expect(after.images[0].confirmed).toMatchObject({ region: 'knee', view: 'AP', side: 'L', region_source: 'user', revision: 1 })
+    await shot(page, `e9_photo_${scene.id}_result`)
   })
 }
 
@@ -170,8 +200,7 @@ test('e11_multi_upload: a ZIP with 3 X-rays is refused whole; nothing is started
   expect(id).toBeTruthy()
   // the job folder is gone: X3b deletes it at /series, and the page also sends DELETE as a backstop
   await expect.poll(async () => (await api(`/api/jobs/${id}`)).status, { timeout: 15_000 }).toBe(404)
-  const code = await failed.getAttribute('data-error-code')
-  test.skip(code === null, `error_code xray_one_at_a_time ${NEEDS_X3B}; page said: ${await page.getByTestId('upload-failed-message').textContent()}`)
+  await expect(failed).toHaveAttribute('data-error-code', 'xray_one_at_a_time')
   await expect(page.getByTestId('upload-failed-message')).toHaveText(COPY.e11)
   await failed.scrollIntoViewIfNeeded() // the card sits below the drop zone: keep it in the evidence screenshot
   await shot(page, 'e11_multi_upload')
@@ -182,8 +211,7 @@ test('a5_locked (end to end): a DX knee opens the confirm form; Confirm unlocks 
   expect(job).not.toBeNull()
   const st = await finalStatus(job!)
   expect(st.state).toBe('done')
-  const manifest = (await api(`/results/${job}/manifest.json`)).json
-  test.skip(manifest?.kind !== 'xray_reference', `v2 manifest and confirm PUT ${NEEDS_X3B}; got kind ${manifest?.kind}`)
+  await resultOf(job!)
   await expect(page.getByTestId('xray-reference')).toHaveAttribute('data-locked', 'true', { timeout: 30_000 })
   await expect(page.getByTestId('confirm-region')).toHaveValue('knee')
   await expect(page.getByTestId('confirm-submit')).toBeDisabled() // no laterality in the file: Side is required (E3)
