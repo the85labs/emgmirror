@@ -13,7 +13,7 @@ import { py, shot, startUploadServer, type UploadServer } from './e2e/server'
 // job) check for it at run time: without it the test is SKIPPED with the reason, never passed. After integration
 // (X3b/X6 → X4) they run in full.
 
-interface Inputs { knee_dx: string; three_dx_zip: string; photo_gps: string; corrupt_png: string; ct_slice: string }
+type Inputs = Record<string, string> & { knee_dx: string; three_dx_zip: string; photo_gps: string; corrupt_png: string; ct_slice: string }
 
 const COPY = {
   e5: 'This looks like a CT or MRI scan, not an X-ray.',
@@ -129,6 +129,34 @@ test('e9_phone_photo: a JPEG with GPS is accepted, the display PNG has no EXIF, 
   await expect(page.getByTestId('xray-confirm-notes')).toContainText(COPY.e9)
   await shot(page, 'e9_phone_photo')
 })
+
+// The main demo path is a phone photo of a film (decisions D-012/D-013): a film on a table, against a light box or a
+// screen, with glare, tilted, with an edge cropped, and a portrait photo stored sideways with EXIF Orientation 6.
+// Photos carry no tags, so every one must arrive at the form with Body area and Side empty.
+for (const scene of ['table', 'lightbox', 'screen', 'glare', 'tilt', 'cropped', 'exif_rotated']) {
+  test(`e9_phone_photo (${scene}): accepted, no EXIF in the display image, body area and side are asked`, async ({ page }) => {
+    const { job } = await upload(page, files[`photo_${scene}`])
+    expect(job).not.toBeNull()
+    const st = await finalStatus(job!)
+    expect(st.state, st.error).toBe('done')
+    const manifest = (await api(`/results/${job}/manifest.json`)).json
+    const display = manifest?.kind === 'xray_reference' ? manifest.images[0].file : (manifest?.image ?? 'xray.png')
+    const png = Buffer.from(await (await fetch(`${base}/results/${job}/${display}`)).arrayBuffer())
+    for (const marker of ['eXIf', 'Exif', 'GPS', 'SYNTHETIC CAMERA']) expect(png.includes(Buffer.from(marker, 'latin1')), marker).toBe(false)
+    test.skip(manifest?.kind !== 'xray_reference', `v2 manifest ${NEEDS_X3B}; got kind ${manifest?.kind}`)
+    const dims = manifest.images[0].dimensions
+    // the scene is 1600 x 1200 (landscape); the EXIF-rotated file is stored 1200 x 1600 and must be turned back
+    expect(dims, 'the photo is shown the way the phone saw it').toEqual({ rows: 1200, columns: 1600 })
+    await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('confirm-region')).toHaveValue('')
+    await expect(page.getByTestId('confirm-view')).toHaveValue('')
+    await expect(page.getByTestId('xray-confirm-notes')).toContainText(COPY.e9)
+    await page.getByTestId('confirm-region').selectOption('knee') // a sided region: Side is shown, empty and required
+    for (const name of ['Left', 'Right', 'Both']) await expect(page.getByTestId('confirm-side').getByRole('radio', { name })).not.toBeChecked()
+    await expect(page.getByTestId('confirm-submit')).toBeDisabled()
+    await shot(page, `e9_phone_photo_${scene}`)
+  })
+}
 
 test('e11_multi_upload: a ZIP with 3 X-rays is refused whole; nothing is started or kept', async ({ page }) => {
   const { job, calls } = await upload(page, files.three_dx_zip)
