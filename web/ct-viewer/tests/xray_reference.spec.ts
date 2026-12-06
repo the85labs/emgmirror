@@ -192,6 +192,12 @@ test('b3_region_matrix: every region x side highlights the right bones; lumbar h
     // D1 (X5 part): badge rect and highlight rect never overlap
     if (!d.badgeRect || !d.highlightScreenRect) failures.push(`${tag}: missing rects`)
     else if (overlaps(d.badgeRect, d.highlightScreenRect)) failures.push(`${tag}: badge overlaps highlight`)
+    // F1 (X5 rows): the elbow rows also carry the exact incomplete-joint note
+    if (region.id === 'elbow') {
+      const notes = await page.getByTestId('xray-notes').allInnerTexts()
+      if (!notes.join(' ').includes("The reference model's elbow joint is incomplete. The highlighted area is approximate."))
+        failures.push(`${tag}: elbow note missing`)
+    }
     await shot(page, `b3_region_matrix_${region.id}_${side}`)
   }
   expect(failures).toEqual([])
@@ -214,12 +220,13 @@ test('b4_change_side: switching L to R re-highlights at once and saves the chang
   await shot(page, 'b4_change_side')
 })
 
-test('b4_about_records_change: About shows the changed side', async ({ page }) => {
-  test.fixme(true, 'About is X6 (AboutModel stub on the base); enable when X6 is integrated')
+test('b4_about_records_change: About records the change after viewing', async ({ page }) => {
   await open(page, 'knee_ap')
   await choose(page, 'knee', 'R')
   await page.getByTestId('xray-badge').click()
-  await expect(page.getByTestId('xray-about')).toContainText(/Right/)
+  await expect(page.getByTestId('xray-about-changes')).toContainText('Side changed from Left to Right.')
+  await expect(page.getByTestId('xray-about-region-source')).toBeVisible()
+  await shot(page, 'b4_about_records_change')
 })
 
 test('b5_wrong_side_guard: the highlighted side is always the confirmed side (blocks merge)', async ({ page }) => {

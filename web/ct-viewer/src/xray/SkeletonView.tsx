@@ -6,6 +6,7 @@ import type { ModelEngine, XrayPlaneSpec } from '../model/engine'
 import type { FocusRequest, StructureState } from '../model/ModelView'
 import { DEFAULT_CLIP } from '../model/clip'
 import { XRAY_COPY } from './copy'
+import { PlaneCaption } from './XrayLabels'
 import type { XrayDebug, XrayImage, XrayReferenceManifest } from './contract'
 import {
   Y_UP,
@@ -413,9 +414,9 @@ export default function SkeletonView(props: {
             <div ref={orientRef} className="xray-orient" aria-hidden="true" />
             <svg ref={measureRef} className="xray-measure-unused" aria-hidden="true" />
             {planeOn && (
-              <p ref={captionRef} className="xray-plane-caption xray-plane-caption-3d" data-testid="xray-plane-caption">
-                {XRAY_COPY.planeCaption}
-              </p>
+              <div ref={captionRef} className="xray-plane-caption-3d">
+                <PlaneCaption />
+              </div>
             )}
             {!ready && !error && <p className="xray-status" role="status">Loading the {XRAY_COPY.referenceLabel.toLowerCase()}…</p>}
             {error && <p className="xray-status xray-error" role="alert">{error}</p>}
@@ -436,8 +437,8 @@ export default function SkeletonView(props: {
               height={image.dimensions.rows}
               draggable={false}
             />
-            <figcaption className="xray-plane-caption" data-testid="xray-plane-caption">
-              {XRAY_COPY.planeCaption}
+            <figcaption>
+              <PlaneCaption />
             </figcaption>
           </figure>
         )}

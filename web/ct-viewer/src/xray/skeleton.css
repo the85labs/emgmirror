@@ -42,6 +42,7 @@
   position: absolute; left: 0; top: 0; z-index: 2; white-space: nowrap; pointer-events: none;
   padding: 3px 8px; border-radius: 6px; background: rgba(4, 7, 12, 0.78);
 }
+.xray-plane-caption-3d .xray-plane-caption { margin: 0; }
 .xray-status { position: absolute; inset: auto 0 45% 0; margin: 0; text-align: center; color: #aebbd0; font-size: 14px; }
 .xray-not-placed { margin: 0; padding: 8px 12px; border-radius: 10px; background: rgba(126, 176, 255, 0.1); border: 1px solid #3a4f70; color: #dfe8f5; font-size: 13px; }
 .xray-orient, .xray-measure-unused { display: none; }

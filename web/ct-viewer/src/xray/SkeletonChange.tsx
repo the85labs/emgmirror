@@ -53,7 +53,9 @@ export default function SkeletonChange(props: {
       source: { region: 'user', view: confirmed.region === null ? 'user' : (image.highlight?.source.view ?? 'user'), side: s ? 'user' : null },
     }
     const previous = image
-    onChange({ ...image, confirmed: { ...confirmed, region: r.id, side: s, placement: highlight.placement, region_source: 'user' }, highlight })
+    // Only the highlight is optimistic. `confirmed` (revision, overrides) changes with the server's answer, so About
+    // sees one revision step per saved change and records it (B4).
+    onChange({ ...image, highlight })
     setBusy(true)
     confirmImage(job, image.index, { region: r.id, view, side: s })
       .then((img) => onChange(img))
