@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { shot } from './e2e/server'
 import { loadXrayFixture, openXrayFixture } from './xrayHelpers'
@@ -159,7 +160,64 @@ test('a6_a11y: the form can be completed with the keyboard only, and every contr
   await expect(submit(page)).toBeFocused()
   await page.keyboard.press('Enter')
   await expect.poll(() => job.confirms).toEqual([{ region: 'knee', view: 'AP', side: 'L' }])
-  // UNVERIFIED: axe-core is not a dependency of the viewer (see the X4 report); named controls + keyboard checked here
+})
+
+/**
+ * AC A6 "axe checks pass": axe-core (WCAG 2.0/2.1 A and AA rules, plus the best-practice rules) over the whole page.
+ * Returns a short description of every violation so a failure says what to fix; [] means pass.
+ */
+async function axeViolations(page: Page): Promise<string[]> {
+  const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze()
+  return result.violations.map((v) => `${v.id} (${v.impact}): ${v.help} | ${v.nodes.map((n) => n.target.join(' ')).join(' ; ')}`)
+}
+
+test('a6_a11y: self-test, axe does catch a seeded violation (so an empty result means something)', async ({ page }) => {
+  await openXrayFixture(page, 'x4_e1_png')
+  await expect(form(page)).toBeVisible()
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<ul role="note"><li>seeded</li></ul><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">') // a mis-roled list and an image with no alt
+  })
+  const found = await axeViolations(page)
+  expect(found.join('\n')).toMatch(/image-alt/)
+  expect(found.join('\n')).toMatch(/listitem|aria-allowed-role/)
+})
+
+test('a6_a11y: axe finds no violations on the empty form (a phone photo)', async ({ page }) => {
+  await openXrayFixture(page, 'x4_e1_png')
+  await expect(form(page)).toBeVisible()
+  expect(await axeViolations(page)).toEqual([])
+})
+
+test('a6_a11y: axe finds no violations on a pre-filled form and after the user changes it', async ({ page }) => {
+  await openXrayFixture(page, 'knee_ap_unconfirmed')
+  await expect(form(page)).toBeVisible()
+  expect(await axeViolations(page), 'pre-filled').toEqual([])
+  await sideGroup(page).getByRole('radio', { name: 'Right' }).check() // shows the E4 question
+  await expect(page.getByTestId('xray-e4')).toBeVisible()
+  expect(await axeViolations(page), 'after choosing the other side').toEqual([])
+})
+
+test('a6_a11y: axe finds no violations with the E1, E3, E4 and suggestion messages showing', async ({ page }) => {
+  for (const fixture of ['x4_a3_suggestion', 'x4_e3_knee_no_side', 'knee_lat_side_conflict', 'x4_e2_skull']) {
+    await openXrayFixture(page, fixture)
+    await expect(form(page), fixture).toBeVisible()
+    if (fixture === 'x4_a3_suggestion') await page.getByRole('button', { name: 'Use this suggestion' }).click()
+    if (fixture === 'knee_lat_side_conflict') await sideGroup(page).getByRole('radio', { name: 'Right' }).check()
+    expect(await axeViolations(page), fixture).toEqual([])
+  }
+})
+
+test('a6_a11y: axe finds no violations at phone width, and with a server error shown', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openXrayFixture(page, 'x4_e1_png')
+  await expect(form(page)).toBeVisible()
+  expect(await axeViolations(page), 'phone, empty').toEqual([])
+  await page.route('**/api/jobs/*/xray/*', (r) => r.fulfill({ status: 400, json: { detail: 'Which side is this X-ray of?' } }))
+  await region(page).selectOption('chest')
+  await view(page).selectOption('PA')
+  await submit(page).click()
+  await expect(page.getByTestId('xray-confirm-error')).toBeVisible()
+  expect(await axeViolations(page), 'phone, with an error').toEqual([])
 })
 
 test('e1_unknown_region: PNG without metadata and DICOM EXTREMITY ask for the body area', async ({ page }) => {

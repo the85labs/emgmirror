@@ -28,6 +28,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
     "@gltf-transform/cli": "^4.5.1",
     "@playwright/test": "^1.63.0",
     "@types/react": "^18.3.31",
