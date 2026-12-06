@@ -58,6 +58,16 @@ test('d5_copy_lint: every exported X-ray copy string is clean', () => {
   expect(lint(all)).toEqual([])
 })
 
+test('d5_copy_lint: the photo strings (P1 flip, P4 HEIC) are exact, lint-clean and not allow-listed', () => {
+  expect(XRAY_COPY.photoOrientationNote).toBe('Orientation not checked. If left and right look swapped, tap Flip.')
+  expect(XRAY_COPY.flipImage).toBe('Flip image')
+  expect(XRAY_COPY.heicMessage).toBe("iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it again.")
+  const photo = [XRAY_COPY.photoOrientationNote, XRAY_COPY.flipImage, XRAY_COPY.heicMessage]
+  expect(lint(photo)).toEqual([])
+  for (const s of photo) expect(ALLOWED_EXACT).not.toContain(s) // they pass the lint on their own, not by exception
+  expect(strings(XRAY_COPY)).toEqual(expect.arrayContaining(photo)) // and the exported-strings scan covers them
+})
+
 test('d5_copy_lint: the allow-list is exactly D1 and D2 as they are in copy.ts', () => {
   expect(ALLOWED_EXACT).toEqual([XRAY_COPY.badge, XRAY_COPY.subline])
   // without the allow-list both would be flagged, so editing either string trips the lint until the list matches

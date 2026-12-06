@@ -35,6 +35,13 @@ export const XRAY_COPY = {
   // Product rule (harshit-pm, 3 Dec; exact): an X-ray ZIP with any other file in it
   zipOtherFiles: 'This ZIP contains other files. Please upload just the X-ray image file (.dcm, .png or .jpg).',
 
+  // Photos (harshit-pm wording, 6 Dec; exact). P1: on PNG/JPEG photos, on every plane view. Flip moves ONLY the
+  // image; the highlighted side always follows the side the user chose (B5).
+  photoOrientationNote: 'Orientation not checked. If left and right look swapped, tap Flip.',
+  flipImage: 'Flip image',
+  // P4: a .heic / .heif pick uploads nothing (HEIC decoding is not built)
+  heicMessage: "iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it again.",
+
   // Labels (X6)
   notesLabel: 'Notes about this image',
   badgeHint: 'Open About this model',
