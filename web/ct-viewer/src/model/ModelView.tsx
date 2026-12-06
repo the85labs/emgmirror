@@ -61,6 +61,8 @@ export interface ModelViewProps {
   /** fly the camera to a box: `dir` points from the box centre to the camera; a new `seq` re-runs it */
   focus?: FocusRequest | null
   xrayPlane?: XrayPlaneSpec | null
+  /** ANN-67 C7: true = dim with plain alpha blending and no AO (weak devices); undefined/false = the CT pipeline */
+  fastDimming?: boolean
   /** called once the model is ready, with the engine (null on unload) */
   onEngine?: (e: ModelEngine | null) => void
   /** called after every drawn frame (overlay positions, test probes) */
@@ -286,6 +288,12 @@ function Scene(props: ModelViewProps) {
     engine.rebuild()
     invalidate()
   }, [engine, props.regionSet, invalidate])
+
+  useEffect(() => {
+    if (!engine || props.fastDimming === undefined) return
+    engine.setAlphaDimming(props.fastDimming)
+    invalidate()
+  }, [engine, props.fastDimming, invalidate])
 
   useEffect(() => {
     if (!engine || props.xrayPlane === undefined) return

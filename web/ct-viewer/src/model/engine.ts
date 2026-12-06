@@ -166,6 +166,8 @@ export class ModelEngine {
   // ANN-67 X5 (additive, off by default): accented region bones and the X-ray image plane
   regionSet: Set<number> = new Set()
   readonly regionAccent = new THREE.Color('#ff7a1a')
+  /** ANN-67 C7 fallback: dim with plain alpha blending (no depth peeling, no AO) on weak devices. Default off. */
+  private alphaDimming = false
   private xrayScene = new THREE.Scene()
   private xrayMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null = null
 
@@ -559,8 +561,21 @@ void main(){
         m.emissive.setRGB(highlight ? 0.08 : 0, highlight ? 0.07 : 0, highlight ? 0.04 : 0)
       }
       if (op >= 0.999) {
+        if (it.surface.transparent) {
+          it.surface.transparent = false
+          it.surface.depthWrite = true
+          it.surface.opacity = 1
+        }
         it.mesh.material = it.surface
         it.mesh.renderOrder = 0
+        this.opaqueScene.add(it.mesh)
+      } else if (this.alphaDimming) {
+        // one cheap pass: alpha-blended, back to front by the renderer's own sort; no peel layers
+        it.surface.transparent = true
+        it.surface.depthWrite = false
+        it.surface.opacity = op
+        it.mesh.material = it.surface
+        it.mesh.renderOrder = 1
         this.opaqueScene.add(it.mesh)
       } else {
         it.peel.opacity = op
@@ -740,6 +755,18 @@ void main(){
     u.uBrightness.value = p.brightness
     u.uContrast.value = p.contrast
     this.xrayMesh.visible = p.opacity > 0.001
+  }
+
+  /** ANN-67 C7: switch translucency to plain alpha blending (and drop AO) for weak devices; `false` restores peeling. */
+  setAlphaDimming(on: boolean) {
+    if (this.alphaDimming === on) return
+    this.alphaDimming = on
+    this.aoEnabled = !on
+    this.rebuild()
+  }
+
+  get dimmingMode(): 'peel' | 'alpha' {
+    return this.alphaDimming ? 'alpha' : 'peel'
   }
 
   /** GPU pick: index of the structure under a canvas pixel, or -1. */
