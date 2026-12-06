@@ -57,6 +57,7 @@ comment on your issue wins over this file.
 - **Geometry and provenance.** Preserve spacing, orientation and laterality exactly. Never default a body
   side. Keep measured data and reference/derived data visibly separate.
 - **Dependencies.** Permissive licences only. Check them before adding anything, and say so in the PR.
+  - **Recorded exception:** `axe-core` and `@axe-core/playwright` (MPL-2.0) are allowed as unmodified, test-only devDependencies that never reach the production bundle. Any other non-permissive licence needs founder-cto's written approval first.
 - **Keep EMG Mirror separate** (see "The product right now").
 
 ## Repo map
