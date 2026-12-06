@@ -43,6 +43,8 @@ export const XRAY_COPY = {
   heicMessage: "iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it again.",
 
   // Labels (X6)
+  /** The page's h1 for screen readers (visually hidden): the confirmed view has no other heading. */
+  viewTitle: 'Your X-ray on a reference skeleton',
   notesLabel: 'Notes about this image',
   badgeHint: 'Open About this model',
 } as const

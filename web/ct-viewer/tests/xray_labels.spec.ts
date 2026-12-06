@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -202,6 +203,24 @@ test('labels: the adult and orientation notes are not repeated in the notes list
   await openXrayFixture(page, 'x6_c2_lateral_no_orientation')
   await expect(page.getByText(XRAY_COPY.adultNote, { exact: true })).toHaveCount(1)
   await expect(page.getByTestId('xray-labels').getByText(XRAY_COPY.orientationNotVerified)).toHaveCount(0)
+})
+
+const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']
+
+test('labels_a11y: axe finds no violations on the labels, with About closed and open', async ({ page }) => {
+  // knee_ap carries a burned-in note, so the notes list is on screen; x6_f1_elbow adds the elbow note
+  for (const fixture of ['knee_ap', 'x6_f1_elbow']) {
+    await openXrayFixture(page, fixture)
+    await expect(page.getByTestId('xray-notes')).toBeVisible()
+    const closed = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze()
+    expect(closed.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), `${fixture}, About closed`).toEqual([])
+    await page.getByTestId('xray-badge').click()
+    await expect(page.getByRole('dialog', { name: ABOUT_COPY.title })).toBeVisible()
+    const open = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze()
+    expect(open.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`), `${fixture}, About open`).toEqual([])
+    await page.keyboard.press('Escape')
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
 })
 
 test('labels: phone width keeps the badge and notes readable', async ({ page }) => {

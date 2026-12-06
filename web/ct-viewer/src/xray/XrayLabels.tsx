@@ -31,6 +31,9 @@ export default function XrayLabels(props: { manifest: XrayReferenceManifest; ima
   const notes = noteTexts(props.manifest, props.image)
   return (
     <div className="xray-labels" data-testid="xray-labels">
+      <h1 className="xray-sr-only" data-testid="xray-view-title">
+        {XRAY_COPY.viewTitle}
+      </h1>
       <button
         type="button"
         className="xray-badge"
@@ -49,7 +52,7 @@ export default function XrayLabels(props: { manifest: XrayReferenceManifest; ima
           {XRAY_COPY.adultNote}
         </p>
         {notes.length > 0 && (
-          <ul className="xray-notes" role="note" aria-label={XRAY_COPY.notesLabel} data-testid="xray-notes">
+          <ul className="xray-notes" aria-label={XRAY_COPY.notesLabel} data-testid="xray-notes">
             {notes.map((n) => (
               <li key={n}>{n}</li>
             ))}
