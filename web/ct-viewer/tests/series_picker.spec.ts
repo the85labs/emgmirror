@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { acceptNotice } from './helpers'
 
 // ANN-25: a DICOM ZIP (or a ZIP of volumes) with more than one usable candidate shows the series picker with the
 // recommended one selected; the user confirms or changes it before processing starts. The job API is stubbed;
@@ -51,7 +52,7 @@ async function stubJobs(page: Page, listing: object): Promise<Calls> {
 
 async function uploadZip(page: Page) {
   await page.goto('./')
-  await page.getByRole('checkbox').check()
+  await acceptNotice(page)
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()
   await (await chooser).setFiles({ name: 'study.zip', mimeType: 'application/zip', buffer: EMPTY_ZIP })

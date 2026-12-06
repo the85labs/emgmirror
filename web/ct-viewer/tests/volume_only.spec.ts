@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { acceptNotice } from './helpers'
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
@@ -232,8 +233,8 @@ test('upload page sends the CT / MRI choice for NIfTI files only', async ({ page
   await page.route(`**/api/jobs/${JOB}/**`, (r) => r.fulfill({ json: {} }))
   await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill({ json: { state: 'running', step: 'reading' } }))
   await page.goto('./')
+  await acceptNotice(page)
   await expect(page.getByRole('radio', { name: 'CT' })).toBeChecked()
-  await page.getByRole('checkbox').check()
   await page.getByRole('radio', { name: 'MRI' }).check()
   await shot(page, 'upload_modality')
   const chooser = page.waitForEvent('filechooser')
@@ -245,7 +246,7 @@ test('upload page sends the CT / MRI choice for NIfTI files only', async ({ page
 
   // a DICOM ZIP carries its own modality: no hint
   await page.goto('./')
-  await page.getByRole('checkbox').check()
+  await acceptNotice(page)
   await page.getByRole('radio', { name: 'MRI' }).check()
   const chooser2 = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()

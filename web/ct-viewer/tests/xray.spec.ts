@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { acceptNotice } from './helpers'
 import zlib from 'node:zlib'
 
 // ANN-65: a single X-ray (DICOM, PNG or JPEG) shows the burned-in text warning before anything is uploaded, then
@@ -55,8 +56,8 @@ test('choosing an X-ray shows the warning before uploading, then uploads under a
   await page.route(`**/api/jobs/${JOB}/start**`, (r) => r.fulfill({ json: { job: JOB, position: 0 } }))
   await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill({ json: { state: 'running', step: 'reading' } }))
   await page.goto('./')
+  await acceptNotice(page)
   await expect(page.locator('input[type=file]:not([webkitdirectory])')).toHaveAttribute('accept', /\.dcm.*\.png.*\.jpg.*\.jpeg/)
-  await page.getByRole('checkbox').check()
 
   // "Choose another file" goes back without uploading
   let chooser = page.waitForEvent('filechooser')
@@ -83,8 +84,8 @@ test('choosing an X-ray shows the warning before uploading, then uploads under a
 
 test('a DICOM X-ray file also gets the warning; the CT / MRI choice is unchanged', async ({ page }) => {
   await page.goto('./')
+  await acceptNotice(page)
   await expect(page.getByRole('radio', { name: 'CT' })).toBeChecked()
-  await page.getByRole('checkbox').check()
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()
   await (await chooser).setFiles({ name: 'IM0001.dcm', mimeType: 'application/dicom', buffer: Buffer.alloc(200) })

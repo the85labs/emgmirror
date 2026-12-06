@@ -28,6 +28,9 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 from emgmirror.ctapp import failures, intake, modality  # noqa: E402
 from emgmirror.ctapp import server  # noqa: E402
 
+# ANN-77: every job is created with the consent record the upload notice sends
+CONSENT = {"consent_at": "2026-12-06T10:00:00.000Z", "notice_version": "test-notice"}
+
 SOP = {
     "CR": pydicom.uid.ComputedRadiographyImageStorage,
     "DX": pydicom.uid.DigitalXRayImageStorageForPresentation,
@@ -521,9 +524,9 @@ def test_api_accepts_xray_files(jobs):
 
     client = TestClient(server.app)
     for name in ("knee.dcm", "knee.png", "knee.JPG", "knee.jpeg"):
-        assert client.post("/api/jobs", params={"name": name}).status_code == 200, name
-    assert client.post("/api/jobs", params={"name": "knee.gif"}).status_code == 400
-    job = client.post("/api/jobs", params={"name": "knee.png"}).json()["job"]
+        assert client.post("/api/jobs", params={**CONSENT, "name": name}).status_code == 200, name
+    assert client.post("/api/jobs", params={**CONSENT, "name": "knee.gif"}).status_code == 400
+    job = client.post("/api/jobs", params={**CONSENT, "name": "knee.png"}).json()["job"]
     buf = io.BytesIO()
     Image.new("L", (8, 8)).save(buf, format="PNG")
     assert client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=buf.getvalue()).status_code == 200

@@ -26,6 +26,10 @@ Privacy: the derived NIfTI contains image pixels and physical geometry, not the 
 The original upload package is retained and may still contain identifying DICOM tags. Logs carry job ids only,
 never file names, user identities or DICOM metadata.
 
+Consent (ANN-77): ``POST /api/jobs`` requires ``consent_at`` (ISO 8601) and ``notice_version`` from the notice
+the user agreed to, and stores both in the job's ``status.json``; without them it refuses with 400, unless
+``CTAPP_DEV=1``.
+
 Research use, not for diagnosis or surgical planning.
 """
 from __future__ import annotations
@@ -919,14 +923,42 @@ def _modality_hint(modality: str | None) -> str | None:
         raise HTTPException(400, str(exc)) from None
 
 
+NOTICE_VERSION_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+CONSENT_REQUIRED = "Please read the notice and agree to it before uploading."
+
+
+def _consent(consent_at: str | None, notice_version: str | None) -> dict:
+    """The consent record stored with every job (ANN-77; ANN-30 reuses it): when the user agreed, and to which
+    notice version. Both are required; ``CTAPP_DEV=1`` (read per request) lets a developer create a job without
+    them. A value that is present is always checked, in dev too."""
+    consent_at = (consent_at or "").strip()
+    notice_version = (notice_version or "").strip()
+    if not consent_at and not notice_version and os.environ.get("CTAPP_DEV") == "1":
+        return {"consent_at": None, "notice_version": None}
+    if not consent_at or not notice_version:
+        raise HTTPException(400, CONSENT_REQUIRED)
+    from datetime import datetime
+
+    try:
+        when = datetime.fromisoformat(consent_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The consent time is not a valid date. Reload the page and agree to the notice again.") from None
+    if when.tzinfo is None:
+        raise HTTPException(400, "The consent time has no time zone. Reload the page and agree to the notice again.")
+    if len(notice_version) > 64 or not set(notice_version) <= NOTICE_VERSION_CHARS:
+        raise HTTPException(400, "The notice version is not valid. Reload the page and agree to the notice again.")
+    return {"consent_at": when.isoformat(), "notice_version": notice_version}
+
+
 @app.post("/api/jobs")
 def create_job(request: Request, name: str = "scan.zip", modality: str | None = None,
                consent_at: str | None = None, notice_version: str | None = None):
     """Create a job owned by the signed-in user (``owner_id``). ``consent_at`` and ``notice_version`` (the ANN-77
-    consent record) are stored on the job and deleted with it (AC 14); ANN-77 adds the refusal without them."""
+    consent record, refused without it outside ``CTAPP_DEV=1``) are stored on the job and deleted with it (AC 14)."""
     from emgmirror.ctapp.intake import upload_suffix
 
     owner = _owner(request)
+    consent = _consent(consent_at, notice_version)
     hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
@@ -937,7 +969,7 @@ def create_job(request: Request, name: str = "scan.zip", modality: str | None = 
     ext = suffix
     (d / f"upload{ext}").touch()
     _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint,
-            owner_id=owner, consent_at=consent_at, notice_version=notice_version)
+            owner_id=owner, **consent)
     _audit(owner, job, "create", status=200)
     return {"job": job}
 
@@ -1117,6 +1149,9 @@ def public_config():
         "sweep_interval_s": sweep_interval_s(),
         "auth": "dev" if auth.dev_mode() else "proxy",
         "keep_consent_after_delete": keep_consent_after_delete(),
+        # ANN-77 notice: the same retention in hours (null = no automatic deletion) and the grievance contact
+        "retention_hours": (retention_days() * 24) if retention_days() is not None else None,
+        "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
     }
 
 

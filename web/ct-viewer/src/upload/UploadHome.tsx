@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
-import { loadConfig, rememberUploadName } from '../lib/jobs'
-import { COPY } from '../ui/copy'
+import { rememberUploadName } from '../lib/jobs'
+import { emit } from '../lib/events'
+import ConsentGate, { type ConsentRecord } from './ConsentGate'
 
 type Phase =
   | { kind: 'idle' }
@@ -126,10 +127,12 @@ async function startJob(job: string, series?: string): Promise<void> {
 }
 
 /** Upload in 16 MB parts. Returns the job id; processing starts with `startJob`. */
-async function upload(blob: Blob, name: string, onPct: (p: number) => void, modality?: UploadModality): Promise<string> {
-  const q = new URLSearchParams({ name })
+async function upload(blob: Blob, name: string, onPct: (p: number) => void, consent: ConsentRecord, modality?: UploadModality): Promise<string> {
+  // ANN-77: the notice version and time the user agreed travel with every job; the server refuses a job without them
+  const q = new URLSearchParams({ name, consent_at: consent.consent_at, notice_version: consent.notice_version })
   if (modality) q.set('modality', modality)
   const { job } = await api('POST', `/api/jobs?${q}`)
+  emit('upload_started', { job_id: job })
   const parts = Math.max(1, Math.ceil(blob.size / PART))
   for (let n = 0; n < parts; n++) {
     try {
@@ -159,17 +162,14 @@ async function packFolder(files: File[]): Promise<Blob> {
 export default function UploadHome() {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [drag, setDrag] = useState(false)
-  const [agreed, setAgreed] = useState(false)
+  // ANN-77: null until the notice is agreed to; the file picker is not rendered before that
+  const [consent, setConsent] = useState<ConsentRecord | null>(null)
   const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
-  // ANN-30: retention wording comes only from the server's config (no timing promise until it is set)
-  const [retentionDays, setRetentionDays] = useState<number | null>(null)
-
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
-    void loadConfig().then((c) => setRetentionDays(c?.retention_days ?? null))
   }, [])
 
   // poll the job until the scan can be viewed (the 3D volume, right after reading), then open the viewer;
@@ -198,7 +198,7 @@ export default function UploadHome() {
   }, [phase])
 
   async function start(files: File[], fromFolder: boolean, xrayConfirmed = false) {
-    if (!files.length) return
+    if (!files.length || !consent) return
     // an X-ray: show the burned-in text warning first; the upload starts when the user confirms
     if (isXrayUpload(files, fromFolder) && !xrayConfirmed) {
       setPhase({ kind: 'xray', file: files[0] })
@@ -221,7 +221,7 @@ export default function UploadHome() {
         name = 'scan.zip'
       }
       setPhase({ kind: 'uploading', pct: 0 })
-      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
+      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), consent, needsModality(files) ? modality : undefined)
       // kept in this tab only, so the delete dialog can name the upload; never sent to the server
       rememberUploadName(job, fromFolder || files.length > 1 ? `${files.length} files` : one.name)
       // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
@@ -269,10 +269,11 @@ export default function UploadHome() {
         <h1>Upload a CT scan. Get a 3D model.</h1>
         <p className="home-lede">Bones, organs, vessels and muscles are found automatically and shown in 3D, next to the original CT slices.</p>
 
-        {!busy && (
+        {!busy && !consent && <ConsentGate onAccept={setConsent} />}
+        {!busy && consent && (
           <>
             <div
-              className={`drop ${drag ? 'over' : ''} ${agreed ? '' : 'locked'}`}
+              className={`drop ${drag ? 'over' : ''}`}
               onDragOver={(e) => {
                 e.preventDefault()
                 setDrag(true)
@@ -281,16 +282,16 @@ export default function UploadHome() {
               onDrop={(e) => {
                 e.preventDefault()
                 setDrag(false)
-                if (agreed) void start(Array.from(e.dataTransfer.files), false)
+                void start(Array.from(e.dataTransfer.files), false)
               }}
             >
               <p className="drop-title">Drop the scan here</p>
               <p className="drop-sub">DICOM folder or ZIP, NIfTI, NRRD, MetaImage, or a volume with paired files. Or a single X-ray: DICOM, PNG or JPEG.</p>
               <div className="drop-actions">
-                <button className="primary" disabled={!agreed} onClick={() => folderRef.current?.click()}>
+                <button className="primary" onClick={() => folderRef.current?.click()}>
                   Choose scan folder
                 </button>
-                <button disabled={!agreed} onClick={() => fileRef.current?.click()}>
+                <button onClick={() => fileRef.current?.click()}>
                   Choose a file
                 </button>
               </div>
@@ -317,12 +318,6 @@ export default function UploadHome() {
               </label>
               <span className="home-try">DICOM scans are detected automatically. MRI is shown as images only, without a 3D model.</span>
             </fieldset>
-            <label className="consent">
-              <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
-              <span>
-                I understand this is a research tool, not a medical device. Uploaded source files and derived processing data are stored on the processing server, visible only to you. {COPY.retention(retentionDays)} Original DICOM files may contain identifying information.
-              </span>
-            </label>
 
             <p className="home-try">
               <a className="sample-link" href="/?result=demo/whole-skeleton/">

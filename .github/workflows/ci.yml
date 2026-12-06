@@ -50,6 +50,7 @@ jobs:
           tests/test_ctapp_draft.py tests/test_ctapp_failures.py
           tests/test_ctapp_hu_check.py tests/test_pipeline_benchmark.py
           tests/test_ctapp_access.py tests/test_ctapp_delete.py tests/test_ui_copy_lint.py -q
+          tests/test_ctapp_consent.py tests/test_notice_copy_lint.py -q
 
   viewer:
     name: viewer
@@ -84,6 +85,10 @@ jobs:
 
       - name: Build viewer
         run: npm run build
+
+      # ANN-77 N8: the analytics event allowlist
+      - name: Unit tests
+        run: npm run test:unit
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
