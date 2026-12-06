@@ -144,7 +144,8 @@ export default function ConfirmForm(props: {
                   {XRAY_COPY.e2OutOfMvp}
                 </p>
               ) : (
-                pre.region === null && (
+                pre.region === null &&
+                region === '' && (
                   <p className="xcf-msg" data-testid="xray-e1">
                     {XRAY_COPY.e1UnknownRegion}
                   </p>

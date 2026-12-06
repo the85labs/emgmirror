@@ -239,6 +239,35 @@ test('confirm errors from the server are shown and the form stays usable', async
   await expect(submit(page)).toBeEnabled()
 })
 
+test('a1_form_phone: at 390 x 844 the form is usable, the thumbnail is visible and Confirm is reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const job = await openXrayFixture(page, 'x4_e1_png') // an empty form, like a phone photo
+  await expect(form(page)).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'no sideways scroll').toBeLessThanOrEqual(0)
+
+  const thumb = page.getByTestId('xray-thumbnail')
+  await expect.poll(() => thumb.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  const tb = (await thumb.boundingBox())!
+  expect(tb.x).toBeGreaterThanOrEqual(0)
+  expect(tb.x + tb.width).toBeLessThanOrEqual(390)
+  expect(tb.height, 'the thumbnail leaves room for the fields').toBeLessThanOrEqual(300)
+
+  // fingers, not a mouse: every control is at least 44 px tall
+  await region(page).selectOption('knee')
+  await view(page).selectOption('AP')
+  const targets = [region(page), view(page), ...(await sideGroup(page).locator('label').all()), submit(page)]
+  for (const t of targets) expect((await t.boundingBox())!.height, await t.evaluate((el) => el.outerHTML.slice(0, 60))).toBeGreaterThanOrEqual(44)
+
+  await sideGroup(page).getByRole('radio', { name: 'Left' }).check()
+  await submit(page).scrollIntoViewIfNeeded()
+  const sb = (await submit(page).boundingBox())!
+  expect(sb.y + sb.height, 'Confirm can be scrolled fully into view').toBeLessThanOrEqual(844)
+  expect(sb.x + sb.width).toBeLessThanOrEqual(390)
+  await shot(page, 'a1_form_phone')
+  await submit(page).click()
+  await expect.poll(() => job.confirms).toEqual([{ region: 'knee', view: 'AP', side: 'L' }])
+})
+
 test('phone width: the form stacks and still fits', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await openXrayFixture(page, 'knee_lat_side_conflict')

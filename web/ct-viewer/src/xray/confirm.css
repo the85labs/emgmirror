@@ -4,7 +4,8 @@
 .xray-confirm-form .xcf-intro { margin: 0 0 18px; color: var(--muted); }
 .xcf-body { display: grid; grid-template-columns: minmax(180px, 320px) minmax(0, 1fr); gap: 24px; align-items: start; }
 .xcf-thumb { margin: 0; background: #000; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.xcf-thumb img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; }
+/* .xray-confirm-form in front: the older `.xray-result img` rule (max-height 100vh - 220px) must not win */
+.xray-confirm-form .xcf-thumb img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; }
 .xcf-fields { display: grid; gap: 16px; }
 .xcf-field { display: grid; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .xcf-field > label, .xcf-field > legend { font-weight: 600; display: flex; align-items: center; gap: 8px; padding: 0; }
@@ -26,5 +27,9 @@
 .xray-confirm-form :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 640px) {
   .xcf-body { grid-template-columns: 1fr; }
-  .xcf-thumb img { max-height: 260px; }
+  .xray-confirm-form .xcf-thumb img { max-height: 260px; }
+  /* fingers, not a mouse: every control is at least 44 px tall */
+  .xcf-field select { min-height: 44px; max-width: none; width: 100%; }
+  .xcf-radios label { min-height: 44px; }
+  .xcf-fields button[type='submit'] { min-height: 48px; width: 100%; }
 }
