@@ -35,6 +35,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from emgmirror.ctseg.config import SegConfig
+from emgmirror.ctapp.version import router as version_router
 
 DATA = Path(os.environ.get("CTAPP_DATA", "/tmp/ctapp"))
 WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "web" / "ct-viewer" / "dist"))
@@ -63,6 +64,7 @@ JOBS = DATA / "jobs"
 JOBS.mkdir(parents=True, exist_ok=True)
 work: "queue.Queue[str]" = queue.Queue()
 app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None)
+app.include_router(version_router)  # GET /api/version (ANN-68)
 
 STEPS = ["received", "reading", "preview_ready", "segmenting", "building 3D", "done"]
 PREVIEW_FILE = "preview.json"

@@ -35,7 +35,8 @@ jobs:
           tests/test_ctapp_series.py tests/test_make_synthetic_dicom.py
           tests/test_ctapp_xray_regions.py tests/test_ctapp_xray.py
           tests/test_ctapp_draft.py tests/test_ctapp_failures.py
-          tests/test_ctapp_hu_check.py tests/test_pipeline_benchmark.py -q
+          tests/test_ctapp_hu_check.py tests/test_pipeline_benchmark.py
+          tests/test_ctapp_version.py -q
 
   viewer:
     name: viewer

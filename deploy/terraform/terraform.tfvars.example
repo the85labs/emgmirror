@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (git-ignored values only; no secrets are needed by this module).
+# REQUIRES FOUNDER + SENIOR PM APPROVAL IN LINEAR (ANN-68) BEFORE `terraform apply`.
+project_id      = "ct-to-3d-11222226"
+region          = "asia-south1"
+staging_service = "ct-to-3d-staging"
+prod_service    = "ct-to-3d"
+public          = true

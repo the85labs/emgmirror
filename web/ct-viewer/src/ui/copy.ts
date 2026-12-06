@@ -36,6 +36,8 @@ export const COPY = {
         : 'The 3D shapes can contain errors. Use them only with the CT images. Measurements are approximate.',
   sourceLine: (dataset: string, subject: string) => `Sample data: ${dataset}${subject ? `, case ${subject}` : ''}.`,
   loadedIn: (ms: number, tris: number) => `Model ready in ${(ms / 1000).toFixed(1)} s · ${Math.round(tris / 1000)}k triangles.`,
+  versionTag: (shortSha: string) => `Version ${shortSha}`,
+  versionTitle: (sha: string, built: string) => `Commit ${sha}${built && built !== 'unknown' ? `, built ${built}` : ''}`,
   skip: 'Skip to the viewer',
   viewsLabel: 'Views',
   tabModel: '3D model',

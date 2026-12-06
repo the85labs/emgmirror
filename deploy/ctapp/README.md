@@ -12,7 +12,12 @@ Live: https://ct-to-3d-249544398214.asia-south1.run.app (project `ct-to-3d-11222
 
 ## Build and deploy
 
-Build from a staging folder that holds only code (never the repo root, which has personal scans in
+Automated (ANN-68): `.github/workflows/release.yml` builds every commit merged to `main`, deploys it to
+staging and, after the founder's approval, to production. Setup, promotion and rollback: `deploy/RELEASE.md`.
+The running build's commit is at `GET /api/version`. The manual steps below remain for reference.
+
+Build from a staging folder (`deploy/ctapp/stage.sh STAGE` creates one from the committed code and refuses
+imaging data) that holds only code (never the repo root, which has personal scans in
 `01_clinical_CT/`, `results/` and `data/`):
 
 ```bash

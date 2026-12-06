@@ -201,6 +201,7 @@ button.link { border: 0; background: none; color: var(--accent); cursor: pointer
 .notice { grid-area: foot; padding: 6px 14px; background: var(--panel); border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; gap: 6px 18px; flex-wrap: wrap; justify-content: space-between; }
 .notice p { margin: 0; }
 .notice strong { color: var(--warn-text); background: var(--warn-bg); padding: 0 5px; border-radius: 4px; }
+.notice .version { font-variant-numeric: tabular-nums; opacity: 0.8; }
 .perf { white-space: nowrap; }
 .source-note { margin: 10px 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .scan-warnings { padding: 8px 12px; background: var(--warn-bg); color: var(--warn-text); border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; line-height: 1.4; }
