@@ -10,15 +10,27 @@ show a 3D volume render while segmentation and meshing continue. On CPU (``CTAPP
 not "0") a coarse 3 mm draft bone model is then published in ``result/draft/`` (status ``draft.ready``) before
 the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 
+Access (ANN-30, ``auth``): every job route (``/api/jobs...``) and every result file (``/results/{job}/...``)
+needs a signed-in user, asserted by the authenticating reverse proxy the server must sit behind; without one the
+answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
+runs without the proxy as a fixed local user and only on localhost. Job responses are ``Cache-Control: no-store``.
+
+Deletion and retention (ANN-30): ``DELETE /api/jobs/{job}`` removes the whole job folder of any kind (stopping
+its worker first) and returns the deletion time. A background sweeper (every ``CTAPP_SWEEP_INTERVAL_S``, default
+3600 s) deletes jobs older than ``CTAPP_RETENTION_DAYS`` through the same path; unset (the default, pending the
+ANN-79 owner) means no automatic deletion. ``GET /api/config`` exposes both values so UI copy comes from config.
+``audit.log`` (``audit``) records access and deletion without image-derived data. Storage goes through
+``storage.JobStorage`` (local disk today; persistent object storage awaits founder + Senior PM approval).
+
 Privacy: the derived NIfTI contains image pixels and physical geometry, not the DICOM headers.
-The original upload package is retained and may still contain identifying DICOM tags. Jobs older
-than ``CTAPP_RETENTION_HOURS`` (default 24 hours) are removed when a later upload creates a job;
-there is no periodic cleanup timer. Logs carry job ids only, never file names.
+The original upload package is retained and may still contain identifying DICOM tags. Logs carry job ids only,
+never file names, user identities or DICOM metadata.
 
 Research use, not for diagnosis or surgical planning.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -34,12 +46,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 
 DATA = Path(os.environ.get("CTAPP_DATA", "/tmp/ctapp"))
 WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "web" / "ct-viewer" / "dist"))
 MAX_UPLOAD = int(os.environ.get("CTAPP_MAX_UPLOAD_MB", "1500")) * 1024 * 1024
-RETENTION_H = float(os.environ.get("CTAPP_RETENTION_HOURS", "24"))
 FAST = os.environ.get("CTAPP_FAST", "0") == "1"
 DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
@@ -61,8 +74,17 @@ except ValueError as exc:
 
 JOBS = DATA / "jobs"
 JOBS.mkdir(parents=True, exist_ok=True)
+AUDIT_LOG = DATA / "audit.log"
 work: "queue.Queue[str]" = queue.Queue()
-app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    _refuse_dev_on_public_host()
+    yield
+
+
+app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None, lifespan=_lifespan)
 
 STEPS = ["received", "reading", "preview_ready", "segmenting", "building 3D", "done"]
 PREVIEW_FILE = "preview.json"
@@ -102,14 +124,200 @@ def _log(job: str, msg: str) -> None:
     print(f"[ctapp] job={job} {msg}", flush=True)
 
 
-def _cleanup() -> None:
-    cutoff = time.time() - RETENTION_H * 3600
-    for d in JOBS.iterdir():
+def _storage() -> LocalDiskStorage:
+    """The job store (``storage.JobStorage``); built per call so ``JOBS`` can be redirected (tests)."""
+    return LocalDiskStorage(JOBS)
+
+
+def _audit(who: str, job: str, action: str, **extra) -> None:
+    try:
+        audit.write(AUDIT_LOG, who, auth.job_ref(job), action, **extra)
+    except OSError as e:  # an unwritable audit log is reported, never silently ignored
+        print(f"[ctapp] audit log write failed: {type(e).__name__}", flush=True)
+
+
+# ------------------------------------------------------------------ retention and deletion (ANN-30)
+def retention_days() -> float | None:
+    """``CTAPP_RETENTION_DAYS``: jobs older than this are deleted by the sweeper. Unset, empty or not a positive
+    number: no automatic deletion. The value is set by the ANN-79 owner (pending regulatory)."""
+    raw = os.environ.get("CTAPP_RETENTION_DAYS", "").strip()
+    try:
+        days = float(raw) if raw else None
+    except ValueError:
+        days = None
+    return days if days is not None and days > 0 and math.isfinite(days) else None
+
+
+def sweep_interval_s() -> float:
+    try:
+        return max(1.0, float(os.environ.get("CTAPP_SWEEP_INTERVAL_S", "3600")))
+    except ValueError:
+        return 3600.0
+
+
+def keep_consent_after_delete() -> bool:
+    """``CTAPP_KEEP_CONSENT_AFTER_DELETE=1`` keeps a minimal consent line in the audit log after a delete (AC 14;
+    pending regulatory, ANN-79). Default: the consent record is deleted with the job."""
+    return os.environ.get("CTAPP_KEEP_CONSENT_AFTER_DELETE", "").lower() in {"1", "true", "yes"}
+
+
+_CANCEL_LOCK = threading.Lock()
+_CANCELLED: set[str] = set()  # deleted jobs a worker must not (continue to) process; job ids in memory only
+_CURRENT: dict[str, str | None] = {"job": None}  # the job the worker is processing
+
+
+class JobCancelled(Exception):
+    """The job was deleted while the worker had it."""
+
+
+def _cancelled(job: str) -> bool:
+    with _CANCEL_LOCK:
+        return job in _CANCELLED
+
+
+def _check_cancel(job: str) -> None:
+    if _cancelled(job):
+        raise JobCancelled(job)
+
+
+def _proc_table() -> tuple[dict[int, int], dict[int, str]]:
+    parent: dict[int, int] = {}
+    cmd: dict[int, str] = {}
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
         try:
-            if d.is_dir() and d.stat().st_mtime < cutoff:
-                shutil.rmtree(d, ignore_errors=True)
+            stat = (p / "stat").read_text()
+            parent[int(p.name)] = int(stat[stat.rindex(")") + 2:].split()[1])
+            cmd[int(p.name)] = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except (OSError, ValueError, IndexError):
+            continue
+    return parent, cmd
+
+
+def _job_processes(job: str) -> list[int]:
+    """Pids of this server's pipeline subprocesses for ``job`` and all their descendants (Linux ``/proc``).
+
+    A pipeline command line always names a path inside the job folder (``JOBS/{job}/...``); engine helpers
+    (multiprocessing workers) are found as descendants. Only processes descended from this server match."""
+    if not Path("/proc").is_dir():
+        return []  # elsewhere the worker stops at its next step (``_check_cancel``)
+    marker = str(JOBS / job) + os.sep
+    parent, cmd = _proc_table()
+    me = os.getpid()
+
+    def descends_from(pid: int, root: int) -> bool:
+        seen = set()
+        while pid in parent and pid not in seen:
+            seen.add(pid)
+            pid = parent[pid]
+            if pid == root:
+                return True
+        return False
+
+    roots = [pid for pid, c in cmd.items() if marker in c and pid != me and descends_from(pid, me)]
+    return sorted({pid for pid in parent if pid in roots or any(descends_from(pid, r) for r in roots)})
+
+
+def _gone(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2] == "Z"
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def _kill_job_processes(job: str, grace_s: float = 5.0) -> int:
+    """Stop the job's running pipeline subprocesses (SIGTERM, then SIGKILL after ``grace_s``)."""
+    import signal
+
+    pids = _job_processes(job)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+    deadline = time.time() + grace_s
+    alive = list(pids)
+    while alive and time.time() < deadline:
+        alive = [pid for pid in alive if not _gone(pid)]
+        if alive:
+            time.sleep(0.05)
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return len(pids)
+
+
+def delete_job_data(job: str, who: str, action: str = "delete") -> str:
+    """Delete everything of ``job`` (any kind: X-ray, CT, MR) and record it; returns the deletion time (ISO).
+
+    Order: mark the job cancelled (the worker skips it if still queued, or aborts and cleans up after its current
+    step), stop its pipeline subprocesses, then remove the whole job folder: the upload, ``xray.png``,
+    ``intake.json``, manifests, the confirmed region and its history, every log (``log.txt``, ``log_draft.txt``),
+    ``status.json`` (with ``owner_id``, ``consent_at``, ``notice_version``), volumes, previews, labels, meshes, the
+    draft, analysis and exports. Nothing outside the job folder names the job: the queue holds ids in memory only
+    and the audit log stores a one-way ``job_ref``."""
+    store = _storage()
+    st = store.read_status(job)
+    with _CANCEL_LOCK:
+        _CANCELLED.add(job)
+    if _CURRENT["job"] == job:
+        _kill_job_processes(job)
+    store.delete(job)
+    with _CANCEL_LOCK:
+        # a queued or running job is dropped by the worker, which also clears the mark
+        if st.get("state") not in ("queued", "running") and _CURRENT["job"] != job:
+            _CANCELLED.discard(job)
+    deleted_at = audit.now_iso()
+    if keep_consent_after_delete() and st.get("consent_at"):
+        _audit(who, job, "consent-kept", job_id_hash=auth.job_ref(job), consent_at=st.get("consent_at"),
+               notice_version=st.get("notice_version"), deleted_at=deleted_at)
+    _audit(who, job, action)
+    _log(job, "deleted" if action == "delete" else "deleted by the retention schedule")
+    return deleted_at
+
+
+def sweep(now: float | None = None) -> list[str]:
+    """Delete every job older than ``retention_days()`` (none when unset). Age counts from job creation."""
+    days = retention_days()
+    if days is None:
+        return []
+    cutoff = (time.time() if now is None else now) - days * 86400
+    store = _storage()
+    removed = []
+    for job in store.list_jobs():
+        created = store.read_status(job).get("created")
+        if not isinstance(created, (int, float)):
+            created = store.modified(job)
+        if created is not None and created < cutoff:
+            delete_job_data(job, "system", "sweep-delete")
+            removed.append(job)
+    return removed
+
+
+_cleanup = sweep  # the old upload-triggered name; uploads no longer trigger clean-up
+
+
+def _sweeper(stop: threading.Event, interval: float | None) -> None:
+    while True:
+        try:
+            sweep()
+        except Exception as e:  # noqa: BLE001 - the schedule must keep running
+            print(f"[ctapp] retention sweep failed: {type(e).__name__}", flush=True)
+        if stop.wait(interval if interval is not None else sweep_interval_s()):
+            return
+
+
+def start_sweeper(interval: float | None = None) -> tuple[threading.Thread, threading.Event]:
+    """Start the retention schedule: a sweep now, then every ``interval`` s (default ``CTAPP_SWEEP_INTERVAL_S``,
+    re-read each round). Independent of uploads. Returns the thread and the event that stops it."""
+    stop = threading.Event()
+    t = threading.Thread(target=_sweeper, args=(stop, interval), name="ctapp-retention", daemon=True)
+    t.start()
+    return t, stop
 
 
 # ------------------------------------------------------------------ conversion
@@ -359,6 +567,7 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
     """Run one pipeline step; a failure raises a classified ``failures.JobFailure`` (see that module)."""
     from emgmirror.ctapp import failures
 
+    _check_cancel(job)
     log = d / "log.txt"
     try:
         with log.open("a") as fh:
@@ -367,6 +576,7 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
     except subprocess.TimeoutExpired:
         _log(job, "step timed out")
         raise failures.timeout() from None
+    _check_cancel(job)  # deleted while the step ran (its process was stopped): no failure to classify
     if p.returncode != 0 and ok_if is not None and ok_if.exists():
         return  # finished with QC warnings on some structures: the result is still usable
     if p.returncode != 0:
@@ -481,14 +691,34 @@ def _run_draft(job: str, d: Path, ct: Path, t0: float) -> None:
 
 
 def _process(job: str) -> None:
+    """Process one job; a job deleted before or during processing is dropped and its folder removed."""
+    if _cancelled(job):
+        with _CANCEL_LOCK:
+            _CANCELLED.discard(job)
+        _storage().delete(job)
+        return
+    _CURRENT["job"] = job
+    try:
+        _process_job(job)
+    finally:
+        _CURRENT["job"] = None
+        if _cancelled(job):  # deleted meanwhile: a step may have recreated files after the delete
+            _storage().delete(job)
+            with _CANCEL_LOCK:
+                _CANCELLED.discard(job)
+
+
+def _process_job(job: str) -> None:
     d = JOBS / job
     t0 = time.time()
     try:
         _status(d, state="running", step="reading")
         ct = _to_nifti(job, d)
+        _check_cancel(job)
         from emgmirror.ctapp.modality import route_for
 
         modality = route_for(d)  # "CT", "MR" or "xray"
+        _status(d, kind=modality)
         if modality == "xray":  # ANN-65: a 2D image only; no preview volume, segmentation or meshing
             _finish_xray(job, d, t0)
             return
@@ -591,6 +821,9 @@ def _process(job: str) -> None:
         _status(d, state="done", step="done", seconds=round(time.time() - t0))
         _log(job, f"done in {time.time() - t0:.0f}s")
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
+        if isinstance(e, JobCancelled) or _cancelled(job):
+            _log(job, "stopped: the job was deleted")
+            return
         from emgmirror.ctapp.failures import classify_exception
 
         failure = classify_exception(e, job)
@@ -603,11 +836,73 @@ def _worker() -> None:
         job = work.get()
         try:
             _process(job)
+        except Exception as e:  # noqa: BLE001 - one job never stops the worker
+            print(f"[ctapp] job={job} worker error: {type(e).__name__}", flush=True)
         finally:
             work.task_done()
 
 
 threading.Thread(target=_worker, daemon=True).start()
+_SWEEPER = start_sweeper()
+
+
+# ------------------------------------------------------------------ access control (ANN-30)
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def _audit_action(method: str, path: str) -> str | None:
+    """Audit action for an access to an existing job (create and delete are recorded by their routes)."""
+    if method == "DELETE":
+        return None
+    if method in ("GET", "HEAD"):
+        return "download" if path.startswith("/results/") else "view"
+    for suffix, action in (("/confirm", "confirm"), ("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
+        if path.endswith(suffix):
+            return action
+    return "view"
+
+
+@app.middleware("http")
+async def access_control(request: Request, call_next):
+    """Sign-in, per-owner access, no-store caching and the audit entry for every job route and result file.
+
+    Matching is by path prefix (``auth.PROTECTED_PREFIXES``), so routes added later under ``/api/jobs/{job}/...``
+    (e.g. ``POST /api/jobs/{job}/xray/confirm``) are covered without changes here. Not signed in: 401. Unknown
+    job or someone else's job: 404 (job ids cannot be probed)."""
+    path = request.url.path
+    if not auth.requires_user(path):
+        response = await call_next(request)
+        if path.startswith("/api/"):
+            response.headers.update(_NO_STORE)
+        return response
+    if auth.dev_mode() and not auth.serving_on_loopback(request.scope):
+        return JSONResponse({"detail": "Development mode serves localhost only."}, 403, headers=_NO_STORE)
+    user = auth.identity(request.headers)
+    if user is None:
+        return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
+    owner = auth.owner_id(user)
+    request.state.owner = owner
+    job = auth.job_in_path(path)
+    if job is not None:
+        store = _storage()
+        if len(job) != 24 or not set(job) <= JOB_ID_CHARS or not store.exists(job):
+            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+        if store.read_status(job).get("owner_id") != owner:
+            _audit(owner, job, "denied", status=404)
+            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+    response = await call_next(request)
+    response.headers.update(_NO_STORE)
+    action = _audit_action(request.method, path) if job is not None else None
+    if action:
+        _audit(owner, job, action, status=response.status_code)
+    return response
+
+
+def _owner(request: Request) -> str:
+    owner = getattr(request.state, "owner", None)
+    if not owner:  # the middleware sets it on every job route; never act on a job without it
+        raise HTTPException(401, "Sign in to continue.")
+    return owner
 
 
 # ------------------------------------------------------------------ API
@@ -623,21 +918,25 @@ def _modality_hint(modality: str | None) -> str | None:
 
 
 @app.post("/api/jobs")
-def create_job(name: str = "scan.zip", modality: str | None = None):
+def create_job(request: Request, name: str = "scan.zip", modality: str | None = None,
+               consent_at: str | None = None, notice_version: str | None = None):
+    """Create a job owned by the signed-in user (``owner_id``). ``consent_at`` and ``notice_version`` (the ANN-77
+    consent record) are stored on the job and deleted with it (AC 14); ANN-77 adds the refusal without them."""
     from emgmirror.ctapp.intake import upload_suffix
 
+    owner = _owner(request)
     hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
         raise HTTPException(400, "Upload a CT series ZIP, a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, "
                                  ".mhd, .hdr), or a single X-ray (.dcm, .png, .jpg).")
-    _cleanup()
     job = secrets.token_hex(12)
-    d = JOBS / job
-    d.mkdir()
+    d = _storage().create(job)
     ext = suffix
     (d / f"upload{ext}").touch()
-    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint)
+    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint,
+            owner_id=owner, consent_at=consent_at, notice_version=notice_version)
+    _audit(owner, job, "create", status=200)
     return {"job": job}
 
 
@@ -661,7 +960,11 @@ async def upload_part(job: str, n: int, request: Request):
             fh.write(chunk)
     for stale in (SERIES_FILE, "input_package.json"):  # a listing made before this part is out of date
         (d / stale).unlink(missing_ok=True)
-    _status(d, parts=n + 1, size=size)
+    try:
+        _status(d, parts=n + 1, size=size)
+    except FileNotFoundError:  # deleted while this part was arriving
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(404, "not found") from None
     return {"received": n + 1, "size": size}
 
 
@@ -751,10 +1054,13 @@ def job_status(job: str):
 
 
 @app.delete("/api/jobs/{job}")
-def delete_job(job: str):
-    d = _job_dir(job)
-    shutil.rmtree(d, ignore_errors=True)
-    return {"deleted": job}
+def delete_job(job: str, request: Request):
+    """Delete a job of any kind (X-ray, CT, MR) and everything it produced, also while it is queued or running.
+    Returns the deletion time; afterwards every route and result URL of the job answers 404."""
+    owner = _owner(request)
+    _job_dir(job)
+    deleted_at = delete_job_data(job, owner, "delete")
+    return {"deleted": job, "deleted_at": deleted_at}
 
 
 @app.get("/results/{job}/{path:path}")
@@ -763,7 +1069,7 @@ def result_file(job: str, path: str):
     f = (root / path).resolve()
     if root not in f.parents or not f.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(f)
+    return FileResponse(f, headers=dict(_NO_STORE))
 
 
 @app.get("/api/health")
@@ -771,14 +1077,49 @@ def health():
     return JSONResponse({"ok": True, "queue": work.qsize()})
 
 
+@app.get("/api/config")
+def public_config():
+    """Public settings the UI words its copy from: retention statements come only from here (AC 12).
+
+    ``retention_days`` is ``null`` until the ANN-79 owner sets ``CTAPP_RETENTION_DAYS``; the UI then makes no
+    timing promise. Additive: other stories (e.g. ANN-77 consent) may add keys."""
+    return {
+        "retention_days": retention_days(),
+        "sweep_interval_s": sweep_interval_s(),
+        "auth": "dev" if auth.dev_mode() else "proxy",
+        "keep_consent_after_delete": keep_consent_after_delete(),
+    }
+
+
 if WEB.is_dir():
     app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+
+
+def _cli_host(argv: list[str] | None = None) -> str | None:
+    """The ``--host`` given on a uvicorn command line, if any (uvicorn's own default is 127.0.0.1)."""
+    argv = sys.argv if argv is None else argv
+    for i, a in enumerate(argv):
+        if a == "--host" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--host="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def _refuse_dev_on_public_host() -> None:
+    """``CTAPP_DEV=1 uvicorn emgmirror.ctapp.server:app --host 0.0.0.0`` does not start (AC 4). Other launchers
+    are covered per request by ``access_control`` (dev mode answers only on a loopback address)."""
+    host = _cli_host() if "uvicorn" in " ".join(sys.argv[:3]) else None
+    if host:
+        auth.check_bind_host(host)
 
 
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    host = os.environ.get("HOST", "127.0.0.1" if auth.dev_mode() else "0.0.0.0")
+    auth.check_bind_host(host)
+    uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8080")))
 
 
 if __name__ == "__main__":

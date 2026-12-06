@@ -277,4 +277,29 @@ export const COPY = {
   dlPer: 'Single structures',
   dlName: 'Structure',
   dlFiles: 'Files',
+  // delete an upload (ANN-30)
+  deleteButton: 'Delete upload',
+  deleteTitle: 'Delete this upload?',
+  /** names the upload: its file name when this browser remembers it, else its kind and upload time */
+  deleteUploadName: (fileName: string | null, kind: string | null, createdIso: string | null) =>
+    fileName
+      ? `“${fileName}”${kind ? ` (${kind})` : ''}`
+      : `Your ${kind ?? 'upload'}${createdIso ? ` uploaded ${when(createdIso)}` : ''}`,
+  deleteBody: 'The original file, the images and any 3D model made from it are removed from the server. This cannot be undone.',
+  deleteConfirm: 'Delete permanently',
+  deleteCancel: 'Cancel',
+  deleteBusy: 'Deleting…',
+  deletedTitle: 'Upload deleted',
+  deletedAt: (iso: string) => `Deleted on ${when(iso)}. It can no longer be opened from this or any other link.`,
+  deletedNext: 'Upload another scan',
+  kindLabel: (kind: string | null | undefined) =>
+    !kind ? null : kind.toLowerCase() === 'xray' ? 'X-ray' : kind.toUpperCase() === 'MR' ? 'MRI scan' : kind.toUpperCase() === 'CT' ? 'CT scan' : null,
+  /**
+   * The only retention statement in the UI (ANN-30 AC 12): worded from the server's config. Until the retention
+   * period is set (pending regulatory, ANN-79) it makes no timing promise.
+   */
+  retention: (days: number | null | undefined) =>
+    typeof days === 'number' && days > 0
+      ? `Uploads and their results are kept for ${days.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${days === 1 ? 'day' : 'days'} after upload, then removed. You can delete an upload sooner from its result page.`
+      : 'You can delete an upload and its results at any time from its result page.',
 }

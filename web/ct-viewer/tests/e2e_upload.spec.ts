@@ -78,6 +78,8 @@ test.beforeAll(async () => {
       PYTHONPATH: [NO_SEG, path.join(REPO, 'src')].join(path.delimiter),
       CTAPP_DATA: path.join(tmp, 'data'),
       CTAPP_WEB: path.join(VIEWER, 'dist'),
+      // ANN-30: no authenticating proxy here; development mode (a fixed local user, localhost only)
+      CTAPP_DEV: '1',
       PYTHONUNBUFFERED: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -289,6 +291,17 @@ test('upload a DICOM ZIP to the real server, open the preview, Point-click a bon
   expect(dist(((await sliceCrosshair(page))!), lps)).toBeLessThan(0.01)
 
   expect(errors).toEqual([])
+
+  // ---- ANN-30: delete the upload from the viewer; afterwards nothing of it is served or stored
+  await page.getByTestId('delete-upload').click()
+  const dialog = page.getByTestId('delete-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(page.getByTestId('delete-name')).toContainText('synthetic_ct.zip')
+  await expect(dialog).toContainText('This cannot be undone.')
+  await dialog.getByRole('button', { name: 'Delete permanently' }).click()
+  await expect(page.getByTestId('deleted-notice')).toContainText('Deleted on')
+  for (const u of [`/api/jobs/${job}`, `/results/${job}/preview.json`, `/results/${job}/ct.nii.gz`]) expect((await fetch(`${base}${u}`)).status, u).toBe(404)
+  expect(fs.readdirSync(path.join(tmp, 'data', 'jobs'))).toEqual([])
   test.info().annotations.push({ type: 'timing', description: `preview open ${previewSeconds.toFixed(1)} s, total ${((Date.now() - t0) / 1000).toFixed(1)} s` })
   console.log(`[e2e_upload] job ${job}: preview open in ${previewSeconds.toFixed(1)} s; click LPS ${lps.map((v) => v.toFixed(1))} (expected ${expected}); HU ${hu}; screenshot ${SHOT}`)
 })
