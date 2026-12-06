@@ -7,7 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'meshoptimizer/decoder'
 import type { Structure } from '../lib/manifest'
 import type { VolumeResult } from '../lib/volume'
-import { ModelEngine, type ClipRegion } from './engine'
+import { ModelEngine, type ClipRegion, type XrayPlaneSpec } from './engine'
 import { clipRegion, type ClipState } from './clip'
 import { writeEdgeLabels } from '../lib/orientation'
 
@@ -53,6 +53,31 @@ export interface ModelViewProps {
   onLocate?: (p: THREE.Vector3) => void
   /** linked position marker in glTF metres, or null */
   marker?: [number, number, number] | null
+  // ---- ANN-67 X5 (all optional; the CT viewer passes none of them and is unchanged) ----
+  /** 'xray': a click never measures, erases, locates or picks. Default 'ct'. */
+  mode?: 'ct' | 'xray'
+  /** structure indices drawn in the region accent colour */
+  regionSet?: number[]
+  /** fly the camera to a box: `dir` points from the box centre to the camera; a new `seq` re-runs it */
+  focus?: FocusRequest | null
+  xrayPlane?: XrayPlaneSpec | null
+  /** ANN-67 C7: true = dim with plain alpha blending and no AO (weak devices); undefined/false = the CT pipeline */
+  fastDimming?: boolean
+  /** called once the model is ready, with the engine (null on unload) */
+  onEngine?: (e: ModelEngine | null) => void
+  /** hands out R3F's `invalidate` (request one more frame); used by the X-ray frame-time measurement */
+  onInvalidate?: (invalidate: () => void) => void
+  /** called after every drawn frame (overlay positions, test probes) */
+  onFrame?: (camera: THREE.PerspectiveCamera, size: { width: number; height: number }, appliedFocusSeq: number) => void
+}
+
+export interface FocusRequest {
+  box: THREE.Box3
+  dir: THREE.Vector3
+  up: THREE.Vector3
+  /** framing margin (1.12 = the CT presets) */
+  margin: number
+  seq: number
 }
 
 /** Draw the measurement (world units are metres, labels in mm) into the SVG overlay. */
@@ -133,6 +158,7 @@ function Scene(props: ModelViewProps) {
   const anim = useRef<{ from: THREE.Vector3; to: THREE.Vector3; upFrom: THREE.Vector3; upTo: THREE.Vector3; t0: number; dur: number } | null>(null)
   const propsRef = useRef(props)
   const pendingReady = useRef<{ t0: number; tris: number } | null>(null)
+  const appliedFocus = useRef(0) // ANN-67: the last ocus.seq whose camera move has actually been applied
   propsRef.current = props
 
   // create engine + load model
@@ -165,11 +191,13 @@ function Scene(props: ModelViewProps) {
         pendingReady.current = { t0, tris: Math.round(tris) }
         setEngine(e)
         propsRef.current.onBounds(e.bounds.clone())
+        propsRef.current.onEngine?.(e)
         invalidate()
       })
       .catch((err) => propsRef.current.onError(`Could not load the 3D model: ${err?.message ?? err}`))
     return () => {
       cancelled = true
+      propsRef.current.onEngine?.(null)
       e.dispose()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,17 +276,57 @@ function Scene(props: ModelViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.preset.seq])
 
-  function fit(e: ModelEngine, cam: THREE.PerspectiveCamera, name: ViewPreset, animate: boolean) {
-    const sphere = e.bounds.getBoundingSphere(new THREE.Sphere())
-    const p = PRESET_DIR[name]
+  // ANN-67: region fly-to (additive; CT never sets `focus`)
+  useEffect(() => {
+    const f = props.focus
+    if (!engine || !f) return
+    fit(engine, camera as THREE.PerspectiveCamera, { dir: f.dir.clone().normalize(), up: f.up.clone().normalize() }, !props.reducedMotion, f.box, f.margin)
+    appliedFocus.current = f.seq
+    invalidate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, props.focus?.seq])
+
+  useEffect(() => {
+    if (!engine || !props.regionSet) return
+    engine.regionSet = new Set(props.regionSet)
+    engine.rebuild()
+    invalidate()
+  }, [engine, props.regionSet, invalidate])
+
+  useEffect(() => {
+    propsRef.current.onInvalidate?.(invalidate)
+  }, [invalidate])
+
+  useEffect(() => {
+    if (!engine || props.fastDimming === undefined) return
+    engine.setAlphaDimming(props.fastDimming)
+    invalidate()
+  }, [engine, props.fastDimming, invalidate])
+
+  useEffect(() => {
+    if (!engine || props.xrayPlane === undefined) return
+    engine.setXrayPlane(props.xrayPlane)
+    invalidate()
+  }, [engine, props.xrayPlane, invalidate])
+
+  function fit(
+    e: ModelEngine,
+    cam: THREE.PerspectiveCamera,
+    preset: ViewPreset | { dir: THREE.Vector3; up: THREE.Vector3 },
+    animate: boolean,
+    box: THREE.Box3 = e.bounds,
+    margin = 1.12,
+  ) {
+    const sphere = box.getBoundingSphere(new THREE.Sphere())
+    const p = typeof preset === 'string' ? PRESET_DIR[preset] : preset
     // fit the box as seen from this direction (tighter than the bounding sphere)
-    const sz = e.bounds.getSize(new THREE.Vector3())
+    const sz = box.getSize(new THREE.Vector3())
     const right = new THREE.Vector3().crossVectors(p.up, p.dir).normalize()
     const extent = (axis: THREE.Vector3) => Math.abs(axis.x) * sz.x + Math.abs(axis.y) * sz.y + Math.abs(axis.z) * sz.z
     const w = extent(right), h = extent(p.up), depth = extent(p.dir)
     const aspect = Math.max(0.3, size.width / Math.max(1, size.height))
     const t = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)
-    const dist = Math.max(h / 2 / t, w / 2 / (t * aspect)) * 1.12 + depth / 2
+    const dist = Math.max(h / 2 / t, w / 2 / (t * aspect)) * margin + depth / 2
     const to = sphere.center.clone().addScaledVector(p.dir, dist)
     cam.near = dist / 50
     cam.far = dist * 6
@@ -303,6 +371,7 @@ function Scene(props: ModelViewProps) {
       const v = new THREE.Vector3(m[0], m[1], m[2]).project(camera)
       ;(window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = { gltf: m, x: (v.x * 0.5 + 0.5) * size.width, y: (-v.y * 0.5 + 0.5) * size.height }
     } else (window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = null
+    propsRef.current.onFrame?.(camera as THREE.PerspectiveCamera, size, appliedFocus.current)
     const pr = pendingReady.current
     if (pr) {
       // report "ready" only once the first full frame has been drawn
@@ -383,7 +452,8 @@ function Scene(props: ModelViewProps) {
     const onUp = (ev: PointerEvent) => {
       if (!down) return
       const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y)
-      if (moved < 6 && performance.now() - down.t < 600) {
+      // ANN-67: an X-ray view has no click tools (no measuring, erasing, locating or picking)
+      if (moved < 6 && performance.now() - down.t < 600 && propsRef.current.mode !== 'xray') {
         const idx = pickAt(ev)
         if (propsRef.current.measuring) {
           if (idx >= 0) {
