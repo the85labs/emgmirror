@@ -52,6 +52,16 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
           <ConfirmForm job={job} manifest={manifest} image={image} onConfirmed={setImage} />
         ) : (
           <>
+            {/* The labels have their own slot, so they never remount when the 3D chunk finishes loading (D1: the
+                badge is at the top-left of the view in every mode). */}
+            <div className="xray-stage-wrap">
+              <Suspense fallback={null}>
+                <SkeletonView base={base} manifest={manifest} image={image} mode={mode} />
+              </Suspense>
+              <div className="xray-labels-slot">
+                <XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />
+              </div>
+            </div>
             <div className="xray-shell-bar">
               <div className="xray-modes" role="radiogroup" aria-label="Display">
                 {MODES.map((m) => {
@@ -75,15 +85,6 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
               </div>
               <SkeletonChange job={job} manifest={manifest} image={image} onChange={setImage} />
             </div>
-            <Suspense fallback={<XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />}>
-              <SkeletonView
-                base={base}
-                manifest={manifest}
-                image={image}
-                mode={mode}
-                labels={<XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />}
-              />
-            </Suspense>
             <AboutModel manifest={manifest} image={image} open={aboutOpen} onClose={() => setAboutOpen(false)} />
           </>
         )}

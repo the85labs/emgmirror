@@ -13,7 +13,8 @@
 .xray-btn:focus-visible, .xray-skeleton :focus-visible { outline: 3px solid #7eb0ff; outline-offset: 2px; }
 
 /* shell bar: display modes + change area/side */
-.xray-shell-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding-top: 10px; }
+.xray-stage-wrap { position: relative; padding-top: 10px; }
+.xray-shell-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
 .xray-modes { display: flex; gap: 6px; flex-wrap: wrap; }
 .xray-change { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
 .xray-change-region { display: flex; gap: 6px; align-items: center; }
@@ -33,7 +34,7 @@
 .xray-panel { flex: 1 1 45%; min-width: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: #000; border-radius: 12px; padding: 10px; }
 .xray-skeleton[data-mode='xray_only'] .xray-panel { flex-basis: 100%; padding-top: 64px; }
 .xray-panel img { width: auto; max-width: 100%; max-height: min(68vh, 900px); object-fit: fill; background: #000; image-rendering: auto; }
-.xray-labels-slot { position: absolute; top: 10px; left: 10px; z-index: 3; max-width: min(46%, 420px); pointer-events: none; }
+.xray-labels-slot { position: absolute; top: 20px; left: 10px; z-index: 3; max-width: min(46%, 420px); pointer-events: none; }
 .xray-labels-slot > * { pointer-events: auto; }
 
 /* D3: caption anchored above the plane (positioned every frame) */

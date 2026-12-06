@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { join, normalise, type Manifest, type Structure } from '../lib/manifest'
 import { TEST_HOOKS, exposeTestHook } from '../lib/testHooks'
@@ -59,10 +59,21 @@ export interface SkeletonDebug extends XrayDebug {
   dimProbe: ScreenPoint | null
   /** image coordinate (u right, t down, 0..1) -> page point, or null when no plane is drawn */
   uvToScreen: (u: number, t: number) => ScreenPoint | null
+  /** C7: ms from the start of the GLB load to the first full frame (mark taken in ModelView), null until then */
+  modelReadyMs: number | null
+  triangles: number | null
+  /** C7: 'peel' = depth-peeled translucency (default); 'alpha' = the opaque/alpha fallback for weak devices */
+  dimMode: 'peel' | 'alpha'
 }
 
 const MEDIA_REDUCED = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
 const MEDIA_NARROW = typeof matchMedia === 'function' ? matchMedia('(max-width: 720px), (pointer: coarse)') : null
+
+/** C7: weak devices (<= 4 GB or <= 4 cores) dim with plain alpha blending instead of the depth-peeled pass. */
+function weakDevice(): boolean {
+  const n = navigator as Navigator & { deviceMemory?: number }
+  return (n.deviceMemory ?? 99) <= 4 || (n.hardwareConcurrency ?? 99) <= 4
+}
 
 const NO_MEASURE: THREE.Vector3[] = []
 const NO_ERASE: { index: number; center: THREE.Vector3; radius: number }[] = []
@@ -80,8 +91,6 @@ export default function SkeletonView(props: {
   manifest: XrayReferenceManifest
   image: XrayImage
   mode: XrayMode
-  /** X6's labels, placed at the top-left of the view (D1) */
-  labels?: ReactNode
 }) {
   const { base, manifest, image, mode } = props
   const highlight = image.highlight
@@ -102,6 +111,8 @@ export default function SkeletonView(props: {
   const [contrast, setContrast] = useState(1)
   const [flip, setFlip] = useState(false)
   const [texture, setTexture] = useState<THREE.Texture | null>(null)
+  const [fastDim, setFastDim] = useState(weakDevice)
+  const frameClock = useRef({ last: 0, slow: 0 })
   const [reducedMotion, setReducedMotion] = useState(!!MEDIA_REDUCED?.matches)
   const lowPower = !!MEDIA_NARROW?.matches
 
@@ -266,6 +277,9 @@ export default function SkeletonView(props: {
     oppositeProbe: null,
     dimProbe: null,
     uvToScreen: () => null,
+    modelReadyMs: null,
+    triangles: null,
+    dimMode: 'peel',
   })
   const live = useRef({ geom, probes, planeOn, mirrored, focus, mode })
   live.current = { geom, probes, planeOn, mirrored, focus, mode }
@@ -286,6 +300,7 @@ export default function SkeletonView(props: {
     d.view = view
     d.camera = camView
     d.ready = ready
+    d.dimMode = fastDim ? 'alpha' : 'peel'
     d.planeMesh = !!xrayPlane
     d.planeAspect = xrayPlane ? xrayPlane.width / xrayPlane.height : null
     d.planeMirrored = xrayPlane ? xrayPlane.mirrored : null
@@ -304,6 +319,18 @@ export default function SkeletonView(props: {
   })
 
   const onFrame = useCallback((camera: THREE.PerspectiveCamera, size: { width: number; height: number }) => {
+    // C7: a slow stretch of continuous frames (under 10 fps, six in a row) switches to the cheap dimming pass
+    const now = performance.now()
+    const clk = frameClock.current
+    const dt = now - clk.last
+    clk.last = now
+    if (dt < 400) {
+      clk.slow = dt > 100 ? clk.slow + 1 : Math.max(0, clk.slow - 1)
+      if (clk.slow >= 6) {
+        clk.slow = -1e9
+        setFastDim(true)
+      }
+    }
     const { geom, probes, planeOn, mirrored, focus, mode } = live.current
     const wrap = wrapRef.current
     if (!wrap || !geom) return
@@ -343,12 +370,22 @@ export default function SkeletonView(props: {
   }, [])
 
   const onEngine = useCallback((e: ModelEngine | null) => setEngine(e), [])
-  const onLoaded = useCallback(() => setReady(true), [])
+  const onLoaded = useCallback((info: { ms: number; triangles: number }) => {
+    if (TEST_HOOKS) {
+      dbg.current.modelReadyMs = Math.round(info.ms)
+      dbg.current.triangles = info.triangles
+    }
+    setReady(true)
+  }, [])
   const noop = useCallback(() => {}, [])
   const preset = useMemo(() => ({ name: 'anterior' as const, seq: 0 }), [])
 
   const filter = `brightness(${brightness}) contrast(${contrast})`
   const lateralUnverified = view === 'LAT' && placement === 'on_body' && !(geom?.plane?.frame.verified ?? !!image.patient_orientation)
+  // P1: a PNG/JPEG may be a photo of a film (possibly seen from behind), so EVERY plane view gets the note and
+  // Flip. Flip moves only the image; the highlighted side always follows the side the user chose (B5).
+  const isPhoto = image.source_format !== 'DICOM'
+  const flipOffered = planeOn && (isPhoto || lateralUnverified)
   const show3d = mode !== 'xray_only'
   const showPanel = mode !== 'on_body'
 
@@ -406,6 +443,7 @@ export default function SkeletonView(props: {
                   regionSet={regionSet}
                   focus={focus}
                   xrayPlane={xrayPlane}
+                  fastDimming={fastDim}
                   onEngine={onEngine}
                   onFrame={onFrame}
                 />
@@ -418,7 +456,7 @@ export default function SkeletonView(props: {
                 <PlaneCaption />
               </div>
             )}
-            {!ready && !error && <p className="xray-status" role="status">Loading the {XRAY_COPY.referenceLabel.toLowerCase()}…</p>}
+            {!ready && !error && <p className="xray-status" role="status">Loading the {XRAY_COPY.referenceLabel.toLowerCase()}â€¦</p>}
             {error && <p className="xray-status xray-error" role="alert">{error}</p>}
           </div>
           {!hasRegion && (
@@ -442,7 +480,6 @@ export default function SkeletonView(props: {
             </figcaption>
           </figure>
         )}
-        {props.labels && <div className="xray-labels-slot">{props.labels}</div>}
       </div>
 
       <div className="xray-controls" role="group" aria-label="View controls">
@@ -482,11 +519,11 @@ export default function SkeletonView(props: {
           Contrast
           <input type="range" min={0.5} max={2} step={0.05} value={contrast} onChange={(e) => setContrast(+e.target.value)} data-testid="xray-contrast" />
         </label>
-        {lateralUnverified && mode === 'on_body' && (
+        {flipOffered && (
           <div className="xray-control-group xray-orientation" data-testid="xray-orientation-unverified">
-            <span>{XRAY_COPY.orientationNotVerified}</span>
+            <span>{isPhoto ? XRAY_COPY.photoOrientationNote : XRAY_COPY.orientationNotVerified}</span>
             <button type="button" className="xray-btn" aria-pressed={flip} onClick={() => setFlip((f) => !f)} data-testid="xray-flip">
-              Flip
+              {isPhoto ? XRAY_COPY.flipImage : 'Flip'}
             </button>
           </div>
         )}

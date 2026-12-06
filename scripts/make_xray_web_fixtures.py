@@ -103,16 +103,19 @@ def fixtures() -> dict[str, dict]:
 
 
 def x5_confirmed(region: str | None, view: str, side: str | None, *, orientation=None, dims=(1024, 832),
-                 out_of_mvp: bool = False) -> dict:
+                 out_of_mvp: bool = False, source_format: str = "DICOM") -> dict:
     """X5 (swe-2): a confirmed single image, chosen by the user (no tags), for the skeleton-view tests."""
     user = {"region": "user", "view": "user", "side": "user" if side else None}
     on_body = region is not None and view in ("AP", "PA", "LAT")
     warnings = [] if orientation else [{"code": "orientation_not_verified", "text": "Orientation not verified."}]
+    if source_format != "DICOM":
+        warnings.append({"code": "photo_distortion", "text": "Photos of X-ray films can be distorted."})
     if region == "elbow":
         warnings.append({"code": "elbow_partial",
                          "text": "The reference model's elbow joint is incomplete. The highlighted area is approximate."})
     return image(
         dimensions={"rows": dims[0], "columns": dims[1]},
+        source_format=source_format,
         patient_orientation=orientation,
         warnings=warnings,
         prefill={"region": None, "view": "unknown", "side": None, "confidence": "none", "needs_confirmation": True,
@@ -134,6 +137,9 @@ def x5_fixtures() -> dict[str, dict]:
         "x5_knee_obl_right.json": manifest([x5_confirmed("knee", "OBL", "R")]),
         # E2 (X5 part): not on the body = side by side, nothing highlighted
         "x5_out_of_mvp.json": manifest([x5_confirmed(None, "AP", None, out_of_mvp=True)]),
+        # P1: a JPEG photo of a film: no PatientOrientation; Flip is offered on every plane view
+        "x5_photo_ap_left.json": manifest([x5_confirmed("knee", "AP", "L", source_format="JPEG")]),
+        "x5_photo_lat_right.json": manifest([x5_confirmed("knee", "LAT", "R", source_format="JPEG")]),
         # C4: a landscape image (aspect 1500 / 900) on a midline region
         "x5_chest_pa_wide.json": manifest([x5_confirmed("chest", "PA", None, orientation=["L", "F"], dims=(900, 1500))]),
     }
