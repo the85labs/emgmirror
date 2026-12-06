@@ -48,6 +48,16 @@ export function isMultiXrayPick(files: File[], fromFolder: boolean): boolean {
   return !fromFolder && files.length > 1 && files.some((f) => PHOTO_FILE.test(f.name))
 }
 
+/**
+ * ANN-67 P4: an iPhone photo (HEIC/HEIF). Decoding is not built, so a pick that holds one uploads nothing and says so.
+ * Folder picks are left alone. The file input accepts .heic/.heif on purpose: the person can choose the file and get
+ * the message, instead of the picker silently hiding it.
+ */
+const HEIC_FILE = /\.(heic|heif)$/i
+export function isHeicPick(files: File[], fromFolder: boolean): boolean {
+  return !fromFolder && files.some((f) => HEIC_FILE.test(f.name) || /^image\/hei[cf]/i.test(f.type))
+}
+
 /** An upload the server refused before processing (e.g. 422 at `/series`), with its stable code when it sends one. */
 class UploadRefused extends Error {
   readonly code: string | undefined
@@ -221,6 +231,11 @@ export default function UploadHome() {
 
   async function start(files: File[], fromFolder: boolean, xrayConfirmed = false) {
     if (!files.length) return
+    // P4: HEIC is not supported yet; nothing is uploaded
+    if (isHeicPick(files, fromFolder)) {
+      setPhase({ kind: 'failed', message: XRAY_COPY.heicMessage, code: 'heic_not_supported' })
+      return
+    }
     // E11: one X-ray at a time; several images picked together are refused before anything is sent
     if (isMultiXrayPick(files, fromFolder)) {
       setPhase({ kind: 'failed', message: XRAY_COPY.e11OneAtATime, code: 'xray_one_at_a_time' })
@@ -336,7 +351,7 @@ export default function UploadHome() {
                 multiple
                 onChange={(e) => void start(Array.from(e.target.files ?? []), true)}
               />
-              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw,.dcm,.png,.jpg,.jpeg" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
+              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw,.dcm,.png,.jpg,.jpeg,.heic,.heif" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
             </div>
             <fieldset className="upload-modality">
               <legend>NIfTI, NRRD or MetaImage scan type:</legend>

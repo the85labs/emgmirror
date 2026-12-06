@@ -176,6 +176,36 @@ test('e11_multi_upload: several X-ray images picked together are refused before 
   await expect(page.getByText('Drop the scan here')).toBeVisible()
 })
 
+const HEIC = "iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it again."
+
+test('e9_heic: a .heic or .heif pick uploads nothing and shows the plain message', async ({ page }) => {
+  const calls = await stubUploadApi(page)
+  await expect(page.locator('input[type=file]:not([webkitdirectory])')).toHaveAttribute('accept', /\.heic.*\.heif/) // pickable, so the person gets the message
+  for (const file of [
+    { name: 'IMG_0042.HEIC', mimeType: 'image/heic', buffer: Buffer.alloc(300, 1) },
+    { name: 'IMG_0043.heif', mimeType: '', buffer: Buffer.alloc(300, 2) }, // some browsers give no type for these
+  ]) {
+    await pickFiles(page, [file])
+    const failed = page.getByTestId('upload-failed')
+    await expect(failed).toHaveAttribute('data-error-code', 'heic_not_supported')
+    await expect(page.getByTestId('upload-failed-message')).toHaveText(HEIC)
+    if (file.name.endsWith('.HEIC')) {
+      await failed.scrollIntoViewIfNeeded() // the card sits below the drop zone
+      await shot(page, 'e9_heic')
+    }
+    expect(calls).toEqual([]) // no job, no upload
+    await page.getByRole('button', { name: 'Try another scan' }).click()
+    await expect(page.getByText('Drop the scan here')).toBeVisible()
+  }
+  // a JPEG picked together with a HEIC photo is refused too: the HEIC is the problem to name
+  await pickFiles(page, [
+    { name: 'a.jpg', mimeType: 'image/jpeg', buffer: PNG },
+    { name: 'b.heic', mimeType: 'image/heic', buffer: Buffer.alloc(300, 3) },
+  ])
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(HEIC)
+  expect(calls).toEqual([])
+})
+
 test('e11_multi_upload: several .dcm files are not blocked in the browser (they may be one CT series)', async ({ page }) => {
   const calls = await stubUploadApi(page)
   await pickFiles(page, [1, 2, 3].map((n) => ({ name: `IM000${n}.dcm`, mimeType: 'application/dicom', buffer: Buffer.alloc(200, n) })))
