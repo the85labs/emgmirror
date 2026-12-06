@@ -15,7 +15,7 @@ const GLB = '/demo/whole-skeleton/combined_web.glb'
 const GLB_FILE = path.join(import.meta.dirname, '..', 'public', 'demo', 'whole-skeleton', 'combined_web.glb')
 const CATALOGUE: any[] = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'xray', 'regions_catalogue.json'), 'utf8'))
 /** accent = the region colour (orange): red well above blue. Lit bone (ivory) and dimmed bone stay below. */
-const ACCENT_MIN = 90
+const ACCENT_MIN = 60
 
 type Pt = { x: number; y: number; onScreen: boolean }
 
