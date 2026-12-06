@@ -23,6 +23,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from emgmirror.ctapp import audit, auth, server  # noqa: E402
 
+from ctapp_helpers import CONSENT  # noqa: E402  (ANN-77: every job is created with a consent record)
+
 ALICE = {"X-Auth-Request-Email": "alice@example.org"}
 BOB = {"X-Auth-Request-Email": "bob@example.org"}
 MISSING = "0123456789abcdef01234567"
@@ -59,7 +61,7 @@ def _png() -> bytes:
 
 def _done_xray(client: TestClient, headers: dict) -> str:
     """Upload a synthetic PNG X-ray as ``headers``' user and finish it (worker run in-line)."""
-    job = client.post("/api/jobs", params={"name": "image.png"}, headers=headers).json()["job"]
+    job = client.post("/api/jobs", params={"name": "image.png", **CONSENT}, headers=headers).json()["job"]
     assert client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=_png(), headers=headers).status_code == 200
     assert client.post(f"/api/jobs/{job}/start", headers=headers).status_code == 200
     server._process(job)
@@ -85,7 +87,7 @@ def _job_urls(job: str) -> list[tuple[str, str]]:
 def test_every_job_route_needs_a_signed_in_user(data):
     client = TestClient(server.app)
     job = _done_xray(client, ALICE)
-    assert client.post("/api/jobs", params={"name": "image.png"}).status_code == 401
+    assert client.post("/api/jobs", params={"name": "image.png", **CONSENT}).status_code == 401
     for method, url in [*_job_urls(job), *_job_urls(MISSING)]:
         r = client.request(method, url)
         assert r.status_code == 401, (method, url, r.status_code)
@@ -126,20 +128,20 @@ def test_iap_header_owns_the_same_jobs_as_the_proxy_header(data):
 def test_proxy_secret_rejects_direct_hits(data, monkeypatch):
     monkeypatch.setenv("CTAPP_PROXY_SECRET", "s3cret-for-tests")
     client = TestClient(server.app)
-    assert client.post("/api/jobs", params={"name": "a.png"}, headers=ALICE).status_code == 401
+    assert client.post("/api/jobs", params={"name": "a.png", **CONSENT}, headers=ALICE).status_code == 401
     bad = {**ALICE, "X-Ctapp-Proxy-Secret": "wrong"}
-    assert client.post("/api/jobs", params={"name": "a.png"}, headers=bad).status_code == 401
+    assert client.post("/api/jobs", params={"name": "a.png", **CONSENT}, headers=bad).status_code == 401
     ok = {**ALICE, "X-Ctapp-Proxy-Secret": "s3cret-for-tests"}
-    assert client.post("/api/jobs", params={"name": "a.png"}, headers=ok).status_code == 200
+    assert client.post("/api/jobs", params={"name": "a.png", **CONSENT}, headers=ok).status_code == 200
     # dev mode does not bypass the secret either
     monkeypatch.setenv("CTAPP_DEV", "1")
-    assert client.post("/api/jobs", params={"name": "a.png"}).status_code == 401
+    assert client.post("/api/jobs", params={"name": "a.png", **CONSENT}).status_code == 401
 
 
 # ------------------------------------------------------------------ AC 2/3: per-upload access (404 for others)
 def test_owner_id_is_a_hash_not_the_email(data):
     client = TestClient(server.app)
-    job = client.post("/api/jobs", params={"name": "image.png"}, headers=ALICE).json()["job"]
+    job = client.post("/api/jobs", params={"name": "image.png", **CONSENT}, headers=ALICE).json()["job"]
     raw = (data / "jobs" / job / "status.json").read_text()
     st = json.loads(raw)
     assert st["owner_id"] == auth.owner_id("alice@example.org") and len(st["owner_id"]) == 32
@@ -200,9 +202,9 @@ def test_job_responses_are_not_cached(data):
 # ------------------------------------------------------------------ AC 4: dev mode only by flag, localhost only
 def test_dev_mode_is_a_fixed_local_user(data, monkeypatch):
     client = TestClient(server.app)
-    assert client.post("/api/jobs", params={"name": "a.png"}).status_code == 401
+    assert client.post("/api/jobs", params={"name": "a.png", **CONSENT}).status_code == 401
     monkeypatch.setenv("CTAPP_DEV", "1")
-    job = client.post("/api/jobs", params={"name": "a.png"}).json()["job"]
+    job = client.post("/api/jobs", params={"name": "a.png", **CONSENT}).json()["job"]
     st = json.loads((data / "jobs" / job / "status.json").read_text())
     assert st["owner_id"] == auth.owner_id(auth.DEV_USER)
     assert client.get("/api/config").json()["auth"] == "dev"
@@ -249,10 +251,10 @@ def test_dev_mode_does_not_answer_on_a_public_address(data, monkeypatch):
     """Started some other way on a public interface, dev mode still serves no job route there."""
     monkeypatch.setenv("CTAPP_DEV", "1")
     public = TestClient(server.app, base_url="http://10.1.2.3")
-    assert public.post("/api/jobs", params={"name": "a.png"}).status_code == 403
+    assert public.post("/api/jobs", params={"name": "a.png", **CONSENT}).status_code == 403
     assert public.get(f"/results/{MISSING}/xray.png").status_code == 403
     local = TestClient(server.app, base_url="http://127.0.0.1")
-    assert local.post("/api/jobs", params={"name": "a.png"}).status_code == 200
+    assert local.post("/api/jobs", params={"name": "a.png", **CONSENT}).status_code == 200
 
 
 def test_job_in_path():

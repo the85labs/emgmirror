@@ -1,7 +1,8 @@
 """Copy lint for retention statements (ANN-30 AC 12, shared with ANN-77 N5).
 
 Any retention statement in the UI must be generated from the server's config (``GET /api/config``
-``retention_days``, worded by ``COPY.retention`` in ``web/ct-viewer/src/ui/copy.ts``). Hard-coded timing promises
+``retention_days``, i.e. ``CTAPP_RETENTION_DAYS``). Since MVP-3 the one retention statement is the ANN-77 notice
+(``NOTICE.retention`` in ``web/ct-viewer/src/upload/noticeCopy.ts``, rendered by ``ConsentGate``). Hard-coded timing promises
 are banned from UI copy: "24 h" / "24 hours", "within <time>" / "within …", and "automatically deleted".
 Distances such as "within 5 mm" are not timing statements and stay allowed.
 """
@@ -57,7 +58,13 @@ def test_lint_allows_other_copy(text):
 
 
 def test_retention_copy_is_generated_from_config():
-    copy = (VIEWER / "src" / "ui" / "copy.ts").read_text(encoding="utf-8")
-    assert "retention: (days: number | null | undefined)" in copy
+    notice = (VIEWER / "src" / "upload" / "noticeCopy.ts").read_text(encoding="utf-8")
+    assert "retention: (period: string) =>" in notice
+    assert "export function retentionPeriod(days: number | null | undefined)" in notice
+    gate = (VIEWER / "src" / "upload" / "ConsentGate.tsx").read_text(encoding="utf-8")
+    assert "loadConfig()" in gate and "retentionPeriod(config.retention_days)" in gate
+    jobs = (VIEWER / "src" / "lib" / "jobs.ts").read_text(encoding="utf-8")
+    assert "fetch('/api/config'" in jobs and "retention_days: number | null" in jobs
+    # the upload page renders the notice before the file picker, so the statement is always shown first
     home = (VIEWER / "src" / "upload" / "UploadHome.tsx").read_text(encoding="utf-8")
-    assert "COPY.retention(retentionDays)" in home and "loadConfig()" in home
+    assert "<ConsentGate" in home

@@ -99,14 +99,16 @@ test('the public demo has no delete button', async ({ page }) => {
   await expect(page.getByTestId('delete-upload')).toHaveCount(0)
 })
 
-test('the upload page words retention only from the server config', async ({ page }) => {
+test('the upload page words retention only from the server config (CTAPP_RETENTION_DAYS, shown in the notice)', async ({ page }) => {
+  // MVP-3: the ANN-77 notice is the one retention statement; it words ANN-30's retention_days and nothing else
   await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: null } }))
   await page.goto('./')
-  const consent = page.locator('label.consent')
-  await expect(consent).toContainText('You can delete an upload and its results at any time from its result page.')
-  await expect(consent).not.toContainText('24 hours')
+  const gate = page.getByTestId('consent-gate')
+  await expect(gate).toBeVisible()
+  await expect(page.getByTestId('notice-retention')).toHaveCount(0)
+  await expect(gate).not.toContainText('24 hours')
   await page.unroute('**/api/config')
   await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: 30 } }))
   await page.reload()
-  await expect(consent).toContainText('kept for 30 days after upload')
+  await expect(page.getByTestId('notice-retention')).toHaveText(/older than 30 days\./)
 })

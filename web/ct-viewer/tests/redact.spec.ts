@@ -17,6 +17,7 @@ import {
   type Box,
 } from '../src/lib/redact'
 import { buildDicom, type DicomFixture } from './dicom_fixture'
+import { acceptNotice } from './helpers'
 
 // ANN-78: before an X-ray is uploaded, the user covers printed names with black boxes IN THE BROWSER; only the
 // covered image is sent. Every fixture is synthetic: text is rendered into a generated image here, and the job API
@@ -218,7 +219,7 @@ async function captureUploads(page: Page) {
 }
 
 async function chooseFile(page: Page, name: string, mimeType: string, buffer: Buffer) {
-  await page.getByRole('checkbox').first().check()
+  await acceptNotice(page) // ANN-77: the file picker is behind the notice
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()
   await (await chooser).setFiles({ name, mimeType, buffer })
@@ -432,9 +433,14 @@ test('keyboard only: add, move, resize and delete boxes, then upload', async ({ 
     for (let i = 0; i < 30 && !(await target.evaluate((el) => el === document.activeElement).catch(() => false)); i++) await page.keyboard.press('Tab')
     await expect(target).toBeFocused()
   }
-  await tabTo(/I understand/, 'checkbox')
+  // ANN-77: the notice comes first, also by keyboard
+  await tabTo(/I have read this notice/, 'checkbox')
   await page.keyboard.press('Space')
-  await expect(page.getByRole('checkbox', { name: /I understand/ })).toBeChecked()
+  await tabTo(/I am 18 or older/, 'checkbox')
+  await page.keyboard.press('Space')
+  await tabTo('Continue to upload')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Drop the scan here')).toBeVisible()
   // the operating system's file dialog is outside the page: hand the file to the input directly (no pointer used)
   await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles({ name: 'k.png', mimeType: 'image/png', buffer: png })
   await expect(page.getByTestId('redact-step')).toBeVisible()

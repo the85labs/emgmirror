@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { emit } from '../lib/events'
+import { loadConfig } from '../lib/jobs'
 import { NOTICE, NOTICE_VERSION, retentionPeriod, withContact } from './noticeCopy'
 
 /** What the user agreed to, sent with every job (`POST /api/jobs?consent_at=…&notice_version=…`). */
@@ -8,25 +9,21 @@ export interface ConsentRecord {
   notice_version: string
 }
 
-/** Server settings the notice renders (`GET /api/config`): the cleanup job's retention period and the contact. */
+/** Server settings the notice renders (`GET /api/config`): the retention sweeper's period and the contact. */
 export interface NoticeConfig {
-  retention_hours: number | null
+  retention_days: number | null
   grievance_contact: string | null
 }
 
-const NO_CONFIG: NoticeConfig = { retention_hours: null, grievance_contact: null }
+const NO_CONFIG: NoticeConfig = { retention_days: null, grievance_contact: null }
 
-async function loadConfig(): Promise<NoticeConfig> {
-  try {
-    const r = await fetch('/api/config')
-    if (!r.ok) return NO_CONFIG
-    const j = await r.json()
-    return {
-      retention_hours: typeof j.retention_hours === 'number' ? j.retention_hours : null,
-      grievance_contact: typeof j.grievance_contact === 'string' ? j.grievance_contact : null,
-    }
-  } catch {
-    return NO_CONFIG
+/** The notice's view of the shared app config (`loadConfig`); anything missing or malformed shows no period. */
+async function loadNoticeConfig(): Promise<NoticeConfig> {
+  const c = await loadConfig()
+  if (!c) return NO_CONFIG
+  return {
+    retention_days: typeof c.retention_days === 'number' ? c.retention_days : null,
+    grievance_contact: typeof c.grievance_contact === 'string' ? c.grievance_contact : null,
   }
 }
 
@@ -46,7 +43,7 @@ export default function ConsentGate({ onAccept }: { onAccept: (c: ConsentRecord)
 
   useEffect(() => {
     let live = true
-    void loadConfig().then((c) => live && setConfig(c))
+    void loadNoticeConfig().then((c) => live && setConfig(c))
     emit('notice_shown')
     return () => {
       live = false
@@ -59,7 +56,7 @@ export default function ConsentGate({ onAccept }: { onAccept: (c: ConsentRecord)
     else if (returning.current) noticeRef.current?.focus()
   }, [blocked])
 
-  const period = retentionPeriod(config.retention_hours)
+  const period = retentionPeriod(config.retention_days)
   const ready = consent && adult
 
   if (blocked) {

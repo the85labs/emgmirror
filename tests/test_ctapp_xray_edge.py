@@ -23,6 +23,8 @@ from test_ctapp_xray import (  # noqa: F401 - jobs is a fixture
 
 from emgmirror.ctapp import failures, intake, modality, server, xray_confirm, xray_regions
 
+from ctapp_helpers import dev_owner  # ANN-30: job folders written here belong to the CTAPP_DEV user
+
 JOB = "cd" * 12
 
 
@@ -79,7 +81,7 @@ def _done_xray_job(jobs: Path, monkeypatch, writer) -> Path:
     d = jobs / JOB
     d.mkdir()
     writer(d)
-    server._status(d, state="queued", step="received", modality_hint=None, created=0)
+    server._status(d, state="queued", step="received", modality_hint=None, created=0, owner_id=dev_owner())
     server._process(JOB)
     return d
 
@@ -577,7 +579,7 @@ def test_confirm_non_xray_or_unfinished_job_is_409(client, jobs):
     body = {"region": "knee", "view": "AP", "side": "L", "flipped": False}
     d = jobs / JOB
     d.mkdir()
-    server._status(d, state="done", step="done")
+    server._status(d, state="done", step="done", owner_id=dev_owner())  # owned by the CTAPP_DEV user (ANN-30)
     (d / "intake.json").write_text(json.dumps({"adapter": "dicom-series", "modality": "CT"}))
     assert client.post(f"/api/jobs/{JOB}/xray/confirm", json=body).status_code == 409
     (d / "intake.json").write_text(json.dumps({"kind": "xray_2d", "xray": {}}))

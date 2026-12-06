@@ -1143,14 +1143,14 @@ def public_config():
     """Public settings the UI words its copy from: retention statements come only from here (AC 12).
 
     ``retention_days`` is ``null`` until the ANN-79 owner sets ``CTAPP_RETENTION_DAYS``; the UI then makes no
-    timing promise. Additive: other stories (e.g. ANN-77 consent) may add keys."""
+    timing promise. It is the only retention value: the sweeper uses it and the ANN-77 notice words it.
+    Additive: other stories (e.g. ANN-77 consent) may add keys."""
     return {
         "retention_days": retention_days(),
         "sweep_interval_s": sweep_interval_s(),
         "auth": "dev" if auth.dev_mode() else "proxy",
         "keep_consent_after_delete": keep_consent_after_delete(),
-        # ANN-77 notice: the same retention in hours (null = no automatic deletion) and the grievance contact
-        "retention_hours": (retention_days() * 24) if retention_days() is not None else None,
+        # ANN-77 notice: words ``retention_days`` above (the one retention value) and shows this contact
         "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
     }
 

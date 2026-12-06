@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { acceptNotice } from './helpers'
 import { confirmForm, hook, JOB, openXray, PNG, shot } from './xray_helpers'
 
 // ANN-67 §E: failure and edge states, one named test each, with a screenshot in test-results/ann-67/. States that
@@ -51,7 +52,7 @@ async function chooseFiles(page: Page, files: { name: string; mimeType: string; 
     return r.fulfill({ json: { job: JOB } })
   })
   await page.goto('./')
-  await page.getByRole('checkbox').first().check()
+  await acceptNotice(page) // ANN-77: the file picker is behind the notice
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()
   await (await chooser).setFiles(files)

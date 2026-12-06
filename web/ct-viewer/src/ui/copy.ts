@@ -296,14 +296,7 @@ export const COPY = {
   deletedNext: 'Upload another scan',
   kindLabel: (kind: string | null | undefined) =>
     !kind ? null : kind.toLowerCase() === 'xray' ? 'X-ray' : kind.toUpperCase() === 'MR' ? 'MRI scan' : kind.toUpperCase() === 'CT' ? 'CT scan' : null,
-  /**
-   * The only retention statement in the UI (ANN-30 AC 12): worded from the server's config. Until the retention
-   * period is set (pending regulatory, ANN-79) it makes no timing promise.
-   */
-  retention: (days: number | null | undefined) =>
-    typeof days === 'number' && days > 0
-      ? `Uploads and their results are kept for ${days.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${days === 1 ? 'day' : 'days'} after upload, then removed. You can delete an upload sooner from its result page.`
-      : 'You can delete an upload and its results at any time from its result page.',
+  // The retention statement (ANN-30 AC 12) is worded by the ANN-77 notice (upload/noticeCopy.ts) from GET /api/config.
 }
 
 /** X-ray on the reference skeleton (ANN-67). The E-state strings must match the server's messages word for word; the

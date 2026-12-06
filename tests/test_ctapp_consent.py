@@ -1,4 +1,10 @@
-"""ANN-77 N4/N5: consent is recorded with every job, and the notice's retention period comes from server config."""
+"""ANN-77 N4/N5: consent is recorded with every job, and the notice's retention period comes from server config.
+
+Requests carry a signed-in user (ANN-30's proxy header) so the consent checks run in production mode, where a
+job without consent is refused; ``CTAPP_DEV=1`` is switched on only where the dev-mode exception is under test.
+The retention period has one source of truth, ANN-30's ``CTAPP_RETENTION_DAYS``: the sweeper uses it and
+``/api/config`` reports it as ``retention_days``, which the notice words.
+"""
 from __future__ import annotations
 
 import json
@@ -15,8 +21,9 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 
 from emgmirror.ctapp import server  # noqa: E402
 
+from ctapp_helpers import ALICE, CONSENT  # noqa: E402
+
 NOTICE_TS = Path(__file__).resolve().parents[1] / "web" / "ct-viewer" / "src" / "upload" / "noticeCopy.ts"
-CONSENT = {"consent_at": "2026-12-06T10:00:00.000Z", "notice_version": "2026-12-06.draft-1"}
 
 
 @pytest.fixture
@@ -25,8 +32,11 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, "JOBS", tmp_path)
     monkeypatch.setattr(server, "work", queue.Queue())
-    monkeypatch.delenv("CTAPP_DEV", raising=False)
-    return TestClient(server.app)
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path.parent / "audit.log")
+    monkeypatch.delenv("CTAPP_DEV", raising=False)  # production mode: consent is required
+    monkeypatch.delenv("CTAPP_PROXY_SECRET", raising=False)
+    monkeypatch.delenv("CTAPP_RETENTION_DAYS", raising=False)
+    return TestClient(server.app, headers=ALICE)  # signed in through the proxy header (ANN-30)
 
 
 def _status(tmp_path: Path, job: str) -> dict:
@@ -86,11 +96,12 @@ def test_client_notice_version_is_accepted_by_the_server():
 
 # ------------------------------------------------------------------ N5: retention comes from config
 def test_config_reports_the_cleanup_retention(client, monkeypatch):
-    assert client.get("/api/config").json()["retention_hours"] == server.RETENTION_H
-    monkeypatch.setattr(server, "RETENTION_H", 72.0)
-    assert client.get("/api/config").json()["retention_hours"] == 72.0
-    monkeypatch.setattr(server, "RETENTION_H", None)
-    assert client.get("/api/config").json()["retention_hours"] is None
+    """The notice's period is the sweeper's period (ANN-30 ``CTAPP_RETENTION_DAYS``), reported once."""
+    cfg = client.get("/api/config").json()
+    assert cfg["retention_days"] is None  # unset: no automatic deletion, and the notice shows no period
+    assert "retention_hours" not in cfg  # one value, one unit
+    monkeypatch.setenv("CTAPP_RETENTION_DAYS", "3")
+    assert client.get("/api/config").json()["retention_days"] == 3.0
 
 
 def test_config_grievance_contact(client, monkeypatch):
@@ -100,23 +111,28 @@ def test_config_grievance_contact(client, monkeypatch):
     assert client.get("/api/config").json()["grievance_contact"] == "privacy@example.org"
 
 
-@pytest.mark.parametrize("raw,hours", [(None, 24.0), ("48", 48.0), ("0.5", 0.5), ("0", None), ("off", None), ("", None)])
-def test_retention_setting(raw, hours):
-    assert server._retention_hours(raw) == hours
+@pytest.mark.parametrize("raw,days", [(None, None), ("2", 2.0), ("0.5", 0.5), ("0", None), ("off", None), ("", None),
+                                      ("-1", None), ("nan", None)])
+def test_retention_setting(raw, days, monkeypatch):
+    if raw is None:
+        monkeypatch.delenv("CTAPP_RETENTION_DAYS", raising=False)
+    else:
+        monkeypatch.setenv("CTAPP_RETENTION_DAYS", raw)
+    assert server.retention_days() == days
 
 
 def test_cleanup_uses_the_same_value(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "JOBS", tmp_path)
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path.parent / "audit.log")
     old = tmp_path / ("a" * 24)
     old.mkdir()
-    two_days_ago = time.time() - 48 * 3600
-    os.utime(old, (two_days_ago, two_days_ago))
-    monkeypatch.setattr(server, "RETENTION_H", None)  # cleanup off: nothing is removed, and the notice shows no period
-    server._cleanup()
+    server._status(old, state="done", step="done", created=time.time() - 48 * 3600)
+    monkeypatch.delenv("CTAPP_RETENTION_DAYS", raising=False)  # unset: nothing is removed, and the notice shows no period
+    server.sweep()
     assert old.exists()
-    monkeypatch.setattr(server, "RETENTION_H", 72.0)
-    server._cleanup()
+    monkeypatch.setenv("CTAPP_RETENTION_DAYS", "3")
+    server.sweep()
     assert old.exists()
-    monkeypatch.setattr(server, "RETENTION_H", 24.0)
-    server._cleanup()
+    monkeypatch.setenv("CTAPP_RETENTION_DAYS", "1")
+    server.sweep()
     assert not old.exists()

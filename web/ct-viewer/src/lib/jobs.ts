@@ -77,8 +77,14 @@ export async function forgetJob(job: string): Promise<number> {
 }
 
 export interface AppConfig {
-  /** null until the retention period is set (pending regulatory, ANN-79): the UI then makes no timing promise */
+  /**
+   * `CTAPP_RETENTION_DAYS`: the one retention value (the sweeper deletes jobs older than this; the ANN-77 notice
+   * words it). null until the retention period is set (pending regulatory, ANN-79): the UI then makes no timing
+   * promise.
+   */
   retention_days: number | null
+  /** Contact for withdrawal and complaints shown in the ANN-77 notice; null when not configured. */
+  grievance_contact?: string | null
 }
 
 /** `GET /api/config`; null when the server is not reachable (static hosting): no retention statement then. */

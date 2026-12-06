@@ -5,6 +5,8 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { XRAY_COPY } from '../src/ui/copy'
+import { NOTICE_VERSION } from '../src/upload/noticeCopy'
+import { acceptNotice } from './helpers'
 import { hook, shot, waitSkeleton } from './xray_helpers'
 
 // ANN-67 end to end, with no stubs: synthetic X-rays (generated here with the Python test helpers, fake header
@@ -74,7 +76,15 @@ test.beforeAll(async () => {
   base = `http://127.0.0.1:${port}`
   server = spawn(PYTHON, ['-m', 'uvicorn', 'emgmirror.ctapp.server:app', '--host', '127.0.0.1', '--port', String(port)], {
     cwd: REPO,
-    env: { ...process.env, PYTHONPATH: path.join(REPO, 'src'), CTAPP_DATA: data, CTAPP_WEB: path.join(VIEWER, 'dist'), PYTHONUNBUFFERED: '1' },
+    env: {
+      ...process.env,
+      PYTHONPATH: path.join(REPO, 'src'),
+      CTAPP_DATA: data,
+      CTAPP_WEB: path.join(VIEWER, 'dist'),
+      // ANN-30: no authenticating proxy here; development mode (a fixed local user, localhost only)
+      CTAPP_DEV: '1',
+      PYTHONUNBUFFERED: '1',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const keep = (b: Buffer) => (serverLog = (serverLog + b.toString()).slice(-20_000))
@@ -102,9 +112,11 @@ test.afterAll(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
 })
 
-/** Upload one file through the API the upload page uses, start it and wait until the job settles. */
+/** Upload one file through the API the upload page uses, start it and wait until the job settles. Like the upload
+ * page, it sends the ANN-77 consent record (the server would accept a job without it only in development mode). */
 async function upload(file: string, name: string): Promise<{ job: string; status: Record<string, unknown> }> {
-  const created = await fetch(`${base}/api/jobs?name=${encodeURIComponent(name)}`, { method: 'POST' })
+  const consent = new URLSearchParams({ name, consent_at: new Date().toISOString(), notice_version: NOTICE_VERSION })
+  const created = await fetch(`${base}/api/jobs?${consent}`, { method: 'POST' })
   expect(created.ok, await created.clone().text()).toBe(true)
   const { job } = (await created.json()) as { job: string }
   expect((await fetch(`${base}/api/jobs/${job}/part?n=0`, { method: 'PUT', body: fs.readFileSync(path.join(tmp, 'in', file)) })).ok).toBe(true)
@@ -207,3 +219,41 @@ for (const [name, file, upName, copy] of [
     await shot(page, `${name}_real_server.png`)
   })
 }
+
+test('real server, through the upload page: notice (ANN-77), redaction (ANN-78), sign-in (ANN-30), confirm form (ANN-67)', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const created: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/jobs') created.push(new URL(r.url()).search)
+  })
+  await page.goto(`${base}/`)
+  // ANN-77: the file picker is behind the notice; the retention line is worded from GET /api/config (none set here)
+  await expect(page.getByTestId('consent-gate')).toBeVisible()
+  await expect(page.getByTestId('notice-retention')).toHaveCount(0)
+  await acceptNotice(page)
+  // ANN-78: the X-ray is checked for printed details in the browser before anything is sent
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Choose a file' }).click()
+  await (await chooser).setFiles(path.join(tmp, 'in', 'knee_left_ap.dcm'))
+  const send = page.getByRole('button', { name: 'Upload this X-ray' })
+  await expect(send).toBeVisible()
+  if (await send.isDisabled()) await page.getByRole('button', { name: 'Nothing to hide' }).click()
+  expect(created).toEqual([]) // nothing leaves the browser before Upload
+  await send.click()
+
+  // the upload page opens the result; the job carries the consent record and belongs to the (dev) user
+  await page.waitForURL(/[?&]job=[0-9a-f]{24}/, { timeout: 90_000 })
+  const job = new URL(page.url()).searchParams.get('job')!
+  expect(created).toHaveLength(1)
+  const q = new URLSearchParams(created[0])
+  expect(q.get('notice_version')).toBe(NOTICE_VERSION)
+  expect(q.get('consent_at')).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/)
+  const st = JSON.parse(fs.readFileSync(path.join(data, 'jobs', job, 'status.json'), 'utf8'))
+  expect(st.notice_version).toBe(NOTICE_VERSION)
+  expect(st.consent_at).toBeTruthy()
+  expect(st.owner_id).toMatch(/^[0-9a-f]{32}$/)
+  await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByTestId('xray-region')).toHaveValue('knee')
+  expect(errors).toEqual([])
+})

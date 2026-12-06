@@ -38,6 +38,8 @@ from emgmirror.ctapp import audit, auth, server  # noqa: E402
 from emgmirror.ctseg import ontology  # noqa: E402
 from test_ctapp_xray import PHI, PHI_STRINGS, write_xray_dicom  # noqa: E402
 
+from ctapp_helpers import CONSENT  # noqa: E402  (ANN-77: every job is created with a consent record)
+
 REPO = Path(__file__).resolve().parents[1]
 ALICE = {"X-Auth-Request-Email": "alice@example.org"}
 ALICE_EMAIL = "alice@example.org"
@@ -77,7 +79,7 @@ def client():
 
 # ------------------------------------------------------------------ helpers
 def _upload(client, data: bytes, name: str, **params) -> str:
-    r = client.post("/api/jobs", params={"name": name, **params}, headers=ALICE)
+    r = client.post("/api/jobs", params={"name": name, **CONSENT, **params}, headers=ALICE)
     assert r.status_code == 200, r.text
     job = r.json()["job"]
     assert client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=data, headers=ALICE).status_code == 200
@@ -350,7 +352,8 @@ def test_audit_write_drops_unknown_fields(tmp_path):
 def test_consent_record_is_stored_and_deleted_with_the_job_by_default(data, client):
     job = _upload(client, b"x", "image.png", consent_at="2026-12-06T10:00:00Z", notice_version="xray-notice-v1")
     st = json.loads((data / "jobs" / job / "status.json").read_text())
-    assert st["consent_at"] == "2026-12-06T10:00:00Z" and st["notice_version"] == "xray-notice-v1"
+    # ANN-77 stores the consent time normalised to ISO 8601 with an explicit offset
+    assert st["consent_at"] == "2026-12-06T10:00:00+00:00" and st["notice_version"] == "xray-notice-v1"
     _delete(client, job)
     raw = (data / "audit.log").read_text()
     assert "consent" not in raw and "xray-notice-v1" not in raw
@@ -364,7 +367,7 @@ def test_consent_record_kept_after_delete_when_configured(data, client, monkeypa
     kept = [e for e in audit.read(data / "audit.log") if e["action"] == "consent-kept"]
     assert len(kept) == 1
     k = kept[0]
-    assert k["job_id_hash"] == auth.job_ref(job) and k["consent_at"] == "2026-12-06T10:00:00Z"
+    assert k["job_id_hash"] == auth.job_ref(job) and k["consent_at"] == "2026-12-06T10:00:00+00:00"
     assert k["notice_version"] == "xray-notice-v1" and k["deleted_at"] == deleted_at
     assert client.get("/api/config").json()["keep_consent_after_delete"] is True
     _assert_gone(client, data, job, [])

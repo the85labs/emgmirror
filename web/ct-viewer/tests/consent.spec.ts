@@ -114,6 +114,8 @@ test('N4/N8: the job is created with consent_at and notice_version; events carry
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: 'Choose a file' }).click()
   await (await chooser).setFiles({ name: `${PATIENT}_knee.png`, mimeType: 'image/png', buffer: PNG })
+  // ANN-78: a PNG must be checked for printed details before it can be sent (redact.spec.ts covers drawing boxes)
+  await page.getByRole('button', { name: 'Nothing to hide' }).click()
   await page.getByRole('button', { name: 'Upload this X-ray' }).click()
   await expect(page.getByText('Working on your scan')).toBeVisible()
 
@@ -135,7 +137,7 @@ test('N4/N8: the job is created with consent_at and notice_version; events carry
 })
 
 test('N5: the retention period and contact come from server config; none is shown when retention is null', async ({ page }) => {
-  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_hours: 72, grievance_contact: 'privacy@example.org' } }))
+  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: 3, grievance_contact: 'privacy@example.org' } }))
   await page.goto('./')
   await expect(page.getByTestId('notice-retention')).toHaveText(/older than 3 days\./)
   const notice = page.getByTestId('notice-text')
@@ -143,12 +145,12 @@ test('N5: the retention period and contact come from server config; none is show
   await expect(notice).not.toContainText('{{')
 
   await page.unroute('**/api/config')
-  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_hours: 30, grievance_contact: null } }))
+  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: 1.25, grievance_contact: null } }))
   await page.reload()
   await expect(page.getByTestId('notice-retention')).toHaveText(/older than 30 hours\./)
 
   await page.unroute('**/api/config')
-  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_hours: null, grievance_contact: null } }))
+  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: null, grievance_contact: null } }))
   await page.reload()
   await expect(notice).toContainText('contact details to be added before release')
   await expect(page.getByTestId('notice-retention')).toHaveCount(0)

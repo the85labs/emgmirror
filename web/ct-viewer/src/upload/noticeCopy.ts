@@ -4,11 +4,13 @@
 // withdraw, grievance contact) is reviewed by a person and recorded on ANN-77 before anyone outside the team
 // uploads a real X-ray. Do not add "not used to train any AI" until that decision is recorded.
 //
-// Rules, enforced by tests/test_notice_copy_lint.py (CI):
-// - no timing promise: never "24 h", "within …" or "automatically deleted";
-// - "You can delete your upload" only once a delete feature ships (it has not on this branch);
-// - a retention period is never written here: it is rendered from the server's config (`GET /api/config`,
-//   the same value the cleanup job uses), and when that is null no period is shown at all.
+// Rules, enforced by tests/test_notice_copy_lint.py and tests/test_ui_copy_lint.py (CI):
+// - no timing promise: no fixed number of hours, no "deleted by <some time>" and no promise of deletion by
+//   machine (the lints list the exact banned phrases);
+// - no claim that the user can delete the upload themselves until the notice wording for it is signed off;
+// - a retention period is never written here: it is rendered from the server's config (`GET /api/config`
+//   `retention_days`, i.e. `CTAPP_RETENTION_DAYS`, the same value the retention sweeper uses), and when that is
+//   null no period is shown at all.
 //
 // Changing any user-visible notice text below means bumping NOTICE_VERSION: every job records the version
 // the user agreed to.
@@ -59,14 +61,14 @@ export const NOTICE = {
   grievanceFallback: 'the team that runs this service (contact details to be added before release)',
 }
 
-/** A retention period from config, in words. Whole days when it divides evenly, hours otherwise. */
-export function retentionPeriod(hours: number | null | undefined): string | null {
-  if (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0) return null
-  if (hours % 24 === 0) {
-    const days = hours / 24
-    return `${days} ${days === 1 ? 'day' : 'days'}`
-  }
-  const h = +hours.toFixed(1)
+/**
+ * The retention period from config (`retention_days`), in words: whole days when it is a whole number of days,
+ * hours otherwise (e.g. 0.5 → "12 hours"). null when the server reports no period (no automatic removal).
+ */
+export function retentionPeriod(days: number | null | undefined): string | null {
+  if (typeof days !== 'number' || !Number.isFinite(days) || days <= 0) return null
+  if (Number.isInteger(days)) return `${days} ${days === 1 ? 'day' : 'days'}`
+  const h = +(days * 24).toFixed(1)
   return `${h} ${h === 1 ? 'hour' : 'hours'}`
 }
 

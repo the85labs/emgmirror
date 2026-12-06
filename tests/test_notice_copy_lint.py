@@ -74,7 +74,8 @@ def test_retention_text_is_a_template_filled_from_config():
     src = (UPLOAD / "noticeCopy.ts").read_text(encoding="utf-8")
     assert re.search(r"retention:\s*\(period: string\)\s*=>", src), "retention copy must take the period from config"
     gate = (UPLOAD / "ConsentGate.tsx").read_text(encoding="utf-8")
-    assert "fetch('/api/config')" in gate and "retentionPeriod(config.retention_hours)" in gate
+    # the one retention value (ANN-30 ``CTAPP_RETENTION_DAYS``) through the shared config loader
+    assert "loadConfig()" in gate and "retentionPeriod(config.retention_days)" in gate
     # nothing is shown when the server reports no retention period
     assert re.search(r"\{period && \(", gate)
 
