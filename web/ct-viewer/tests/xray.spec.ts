@@ -6,7 +6,7 @@ import zlib from 'node:zlib'
 // stubbed; the image is a small synthetic PNG generated here (no patient data).
 
 const JOB = 'abcdef0123456789abcdef03'
-const WARNING = 'X-rays can show names or hospital details inside the image. Crop them out before uploading.'
+const WARNING = 'X-rays can show names or hospital details inside the image.'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
 
@@ -43,13 +43,13 @@ const PNG = syntheticPng(48, 64)
 
 test('choosing an X-ray shows the warning before uploading, then uploads under a generic name', async ({ page }) => {
   const created: string[] = []
-  const parts: number[] = []
+  const parts: Buffer[] = []
   await page.route('**/api/jobs?**', (r) => {
     created.push(new URL(r.request().url()).search)
     return r.fulfill({ json: { job: JOB } })
   })
   await page.route(`**/api/jobs/${JOB}/part?**`, (r) => {
-    parts.push(r.request().postDataBuffer()?.length ?? 0)
+    parts.push(r.request().postDataBuffer() ?? Buffer.alloc(0))
     return r.fulfill({ json: { received: 1, size: PNG.length } })
   })
   await page.route(`**/api/jobs/${JOB}/start**`, (r) => r.fulfill({ json: { job: JOB, position: 0 } }))
@@ -72,13 +72,17 @@ test('choosing an X-ray shows the warning before uploading, then uploads under a
   await (await chooser).setFiles({ name: 'Doe_John_knee.PNG', mimeType: 'image/png', buffer: PNG })
   await expect(page.getByText(WARNING, { exact: true })).toBeVisible()
   expect(created).toEqual([]) // nothing is sent before the user confirms
+  // ANN-78: a PNG must be checked for printed details first (redact.spec.ts covers drawing boxes)
+  await expect(page.getByRole('button', { name: 'Upload this X-ray' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Nothing to hide' }).click()
   await page.getByRole('button', { name: 'Upload this X-ray' }).click()
   await expect(page.getByText('Working on your scan')).toBeVisible()
   expect(created).toHaveLength(1)
   const q = new URLSearchParams(created[0])
   expect(q.get('name')).toBe('xray.png') // the original file name never leaves the browser
   expect(q.get('modality')).toBeNull()
-  expect(parts).toEqual([PNG.length]) // the file itself, not a ZIP
+  expect(parts).toHaveLength(1) // one image, not a ZIP: re-encoded in the browser as PNG (ANN-78)
+  expect(parts[0].subarray(1, 4).toString('latin1')).toBe('PNG')
 })
 
 test('a DICOM X-ray file also gets the warning; the CT / MRI choice is unchanged', async ({ page }) => {
