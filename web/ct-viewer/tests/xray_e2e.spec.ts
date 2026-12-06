@@ -144,6 +144,7 @@ test('e11_multi_upload: a ZIP with 3 X-rays is refused whole; nothing is started
   const code = await failed.getAttribute('data-error-code')
   test.skip(code === null, `error_code xray_one_at_a_time ${NEEDS_X3B}; page said: ${await page.getByTestId('upload-failed-message').textContent()}`)
   await expect(page.getByTestId('upload-failed-message')).toHaveText(COPY.e11)
+  await failed.scrollIntoViewIfNeeded() // the card sits below the drop zone: keep it in the evidence screenshot
   await shot(page, 'e11_multi_upload')
 })
 

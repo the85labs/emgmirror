@@ -169,6 +169,7 @@ test('e11_multi_upload: several X-ray images picked together are refused before 
   const failed = page.getByTestId('upload-failed')
   await expect(failed).toHaveAttribute('data-error-code', 'xray_one_at_a_time')
   await expect(page.getByTestId('upload-failed-message')).toHaveText(E11)
+  await failed.scrollIntoViewIfNeeded() // the card sits below the drop zone: keep it in the evidence screenshot
   await shot(page, 'e11_multi_upload_client')
   expect(calls).toEqual([]) // no job, no upload
   await page.getByRole('button', { name: 'Try another scan' }).click()
