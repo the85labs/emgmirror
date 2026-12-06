@@ -20,6 +20,9 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 from emgmirror.ctapp import intake, modality  # noqa: E402
 from emgmirror.ctapp import server  # noqa: E402
 
+# ANN-77: every job is created with the consent record the upload notice sends
+CONSENT = {"consent_at": "2026-12-06T10:00:00.000Z", "notice_version": "test-notice"}
+
 SOP_CLASS = {
     "CT": pydicom.uid.CTImageStorage,
     "MR": pydicom.uid.MRImageStorage,
@@ -267,10 +270,10 @@ def test_api_modality_hint(jobs):
     from fastapi.testclient import TestClient
 
     client = TestClient(server.app)
-    assert client.post("/api/jobs", params={"name": "a.nii.gz", "modality": "PET"}).status_code == 400
-    r = client.post("/api/jobs", params={"name": "a.nii.gz", "modality": "mri"})
+    assert client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz", "modality": "PET"}).status_code == 400
+    r = client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz", "modality": "mri"})
     assert r.status_code == 200
     st = json.loads((jobs / r.json()["job"] / "status.json").read_text())
     assert st["modality_hint"] == "MR"
-    r = client.post("/api/jobs", params={"name": "a.nii.gz"})
+    r = client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz"})
     assert json.loads((jobs / r.json()["job"] / "status.json").read_text())["modality_hint"] is None

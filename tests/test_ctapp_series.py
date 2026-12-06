@@ -21,6 +21,9 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 from emgmirror.ctapp import intake  # noqa: E402
 from emgmirror.ctapp import server  # noqa: E402
 
+# ANN-77: every job is created with the consent record the upload notice sends
+CONSENT = {"consent_at": "2026-12-06T10:00:00.000Z", "notice_version": "test-notice"}
+
 from test_ctapp_intake_large import write_ct_dicom_zip  # noqa: E402
 
 
@@ -193,7 +196,7 @@ def client(tmp_path, monkeypatch):
 
 
 def _upload(client, data: bytes, name: str = "scan.zip") -> str:
-    job = client.post("/api/jobs", params={"name": name}).json()["job"]
+    job = client.post("/api/jobs", params={**CONSENT, "name": name}).json()["job"]
     assert client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=data).status_code == 200
     return job
 
@@ -242,7 +245,7 @@ def test_api_multi_volume_choice(client, tmp_path):
 
 
 def test_api_series_errors(client, tmp_path):
-    job = client.post("/api/jobs", params={"name": "scan.zip"}).json()["job"]
+    job = client.post("/api/jobs", params={**CONSENT, "name": "scan.zip"}).json()["job"]
     assert client.get(f"/api/jobs/{job}/series").status_code == 409  # nothing uploaded yet
     client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=b"PK\x03\x04 truncated")
     r = client.get(f"/api/jobs/{job}/series")
@@ -252,7 +255,7 @@ def test_api_series_errors(client, tmp_path):
 
 def test_api_new_part_invalidates_an_earlier_listing(client, tmp_path):
     data = multi_series_zip(tmp_path / "src.zip").read_bytes()
-    job = client.post("/api/jobs", params={"name": "scan.zip"}).json()["job"]
+    job = client.post("/api/jobs", params={**CONSENT, "name": "scan.zip"}).json()["job"]
     half = len(data) // 2
     client.put(f"/api/jobs/{job}/part", params={"n": 0}, content=data[:half])
     assert client.get(f"/api/jobs/{job}/series").status_code == 422  # too early: the ZIP is incomplete

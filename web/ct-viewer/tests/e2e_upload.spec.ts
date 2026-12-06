@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { acceptNotice } from './helpers'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -177,7 +178,7 @@ test('upload a DICOM ZIP to the real server, open the preview, Point-click a bon
   // ---- upload page: consent, CT, choose the ZIP (one series: no series picker)
   await page.goto(`${base}/`)
   await expect(page.getByRole('heading', { name: 'Upload a CT scan. Get a 3D model.' })).toBeVisible()
-  await page.getByRole('checkbox').check()
+  await acceptNotice(page)
   await page.getByRole('radio', { name: 'CT' }).check()
   await page.locator('input[type="file"][accept*=".zip"]').setInputFiles(syn.zip)
   await expect(page.getByTestId('series-picker')).toHaveCount(0)

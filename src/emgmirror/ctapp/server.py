@@ -12,8 +12,13 @@ the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 
 Privacy: the derived NIfTI contains image pixels and physical geometry, not the DICOM headers.
 The original upload package is retained and may still contain identifying DICOM tags. Jobs older
-than ``CTAPP_RETENTION_HOURS`` (default 24 hours) are removed when a later upload creates a job;
-there is no periodic cleanup timer. Logs carry job ids only, never file names.
+than ``CTAPP_RETENTION_HOURS`` (default 24 hours; "off" or 0 disables cleanup) are removed when a later
+upload creates a job; there is no periodic cleanup timer. Logs carry job ids only, never file names.
+``GET /api/config`` reports that same value to the upload notice, which never hard-codes a period.
+
+Consent (ANN-77): ``POST /api/jobs`` requires ``consent_at`` (ISO 8601) and ``notice_version`` from the notice
+the user agreed to, and stores both in the job's ``status.json``; without them it refuses with 400, unless
+``CTAPP_DEV=1``.
 
 Research use, not for diagnosis or surgical planning.
 """
@@ -39,7 +44,19 @@ from emgmirror.ctseg.config import SegConfig
 DATA = Path(os.environ.get("CTAPP_DATA", "/tmp/ctapp"))
 WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "web" / "ct-viewer" / "dist"))
 MAX_UPLOAD = int(os.environ.get("CTAPP_MAX_UPLOAD_MB", "1500")) * 1024 * 1024
-RETENTION_H = float(os.environ.get("CTAPP_RETENTION_HOURS", "24"))
+
+
+def _retention_hours(raw: str | None) -> float | None:
+    """``CTAPP_RETENTION_HOURS``: hours after which ``_cleanup`` removes a job; None (cleanup off) for "off" / 0."""
+    raw = (raw if raw is not None else "24").strip().lower()
+    if raw in {"", "off", "none", "0"}:
+        return None
+    hours = float(raw)
+    return hours if hours > 0 else None
+
+
+# One value for the cleanup job and the upload notice (``GET /api/config``), so the notice cannot drift from it.
+RETENTION_H = _retention_hours(os.environ.get("CTAPP_RETENTION_HOURS"))
 FAST = os.environ.get("CTAPP_FAST", "0") == "1"
 DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
@@ -103,6 +120,8 @@ def _log(job: str, msg: str) -> None:
 
 
 def _cleanup() -> None:
+    if RETENTION_H is None:
+        return
     cutoff = time.time() - RETENTION_H * 3600
     for d in JOBS.iterdir():
         try:
@@ -622,10 +641,47 @@ def _modality_hint(modality: str | None) -> str | None:
         raise HTTPException(400, str(exc)) from None
 
 
+NOTICE_VERSION_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+CONSENT_REQUIRED = "Please read the notice and agree to it before uploading."
+
+
+def _consent(consent_at: str | None, notice_version: str | None) -> dict:
+    """The consent record stored with every job (ANN-77; ANN-30 reuses it): when the user agreed, and to which
+    notice version. Both are required; ``CTAPP_DEV=1`` (read per request) lets a developer create a job without
+    them. A value that is present is always checked, in dev too."""
+    consent_at = (consent_at or "").strip()
+    notice_version = (notice_version or "").strip()
+    if not consent_at and not notice_version and os.environ.get("CTAPP_DEV") == "1":
+        return {"consent_at": None, "notice_version": None}
+    if not consent_at or not notice_version:
+        raise HTTPException(400, CONSENT_REQUIRED)
+    from datetime import datetime
+
+    try:
+        when = datetime.fromisoformat(consent_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The consent time is not a valid date. Reload the page and agree to the notice again.") from None
+    if when.tzinfo is None:
+        raise HTTPException(400, "The consent time has no time zone. Reload the page and agree to the notice again.")
+    if len(notice_version) > 64 or not set(notice_version) <= NOTICE_VERSION_CHARS:
+        raise HTTPException(400, "The notice version is not valid. Reload the page and agree to the notice again.")
+    return {"consent_at": when.isoformat(), "notice_version": notice_version}
+
+
+@app.get("/api/config")
+def public_config():
+    """Settings the upload notice renders: the cleanup job's retention (hours, or null when cleanup is off) and
+    the grievance contact (``CTAPP_GRIEVANCE_CONTACT``, or null)."""
+    contact = os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None
+    return {"retention_hours": RETENTION_H, "grievance_contact": contact}
+
+
 @app.post("/api/jobs")
-def create_job(name: str = "scan.zip", modality: str | None = None):
+def create_job(name: str = "scan.zip", modality: str | None = None, consent_at: str | None = None,
+               notice_version: str | None = None):
     from emgmirror.ctapp.intake import upload_suffix
 
+    consent = _consent(consent_at, notice_version)
     hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
@@ -637,7 +693,7 @@ def create_job(name: str = "scan.zip", modality: str | None = None):
     d.mkdir()
     ext = suffix
     (d / f"upload{ext}").touch()
-    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint)
+    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint, **consent)
     return {"job": job}
 
 

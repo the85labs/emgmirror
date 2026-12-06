@@ -13,6 +13,7 @@
     "sample": "node tools/run_sample.mjs",
     "sample:compress": "gltf-transform meshopt public/sample/combined_web_raw.glb public/sample/combined_web.glb && node -e \"require('node:fs').rmSync('public/sample/combined_web_raw.glb')\"",
     "test": "playwright test",
+    "test:unit": "node --experimental-strip-types --no-warnings --test \"unit/*.test.ts\"",
     "screenshots": "SCREENSHOTS=1 playwright test tests/screenshots.spec.ts"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
     "@gltf-transform/cli": "^4.5.1",
     "@playwright/test": "^1.63.0",
     "@types/react": "^18.3.31",
