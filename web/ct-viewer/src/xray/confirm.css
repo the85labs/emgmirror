@@ -18,7 +18,8 @@
 .xcf-msg { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-text); }
 .xcf-suggestion { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--info-bg); color: var(--info-text); }
 .xcf-suggestion button.link { color: inherit; text-decoration: underline; font: inherit; padding: 0; }
-.xcf-notes { margin: 0; padding: 10px 12px 10px 28px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-text); display: grid; gap: 4px; }
+.xcf-notes { padding: 10px 12px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-text); }
+.xcf-notes ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .xcf-error { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger-text); }
 .xcf-fields button[type='submit'] { justify-self: start; min-width: 140px; padding: 10px 18px; border-radius: var(--radius); border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; cursor: pointer; }
 .xcf-fields button[type='submit']:disabled { background: var(--panel-2); border-color: var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; }
