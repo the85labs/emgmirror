@@ -11,15 +11,21 @@ import { shot } from './e2e/server'
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
 
-const MODES = [/^on body$/i, /^side by side$/i, /^x-ray only$/i]
-
-/** X5's mode toggle; absent until X5 is integrated (those checks are skipped, not faked). */
-async function modeControl(page: Page, name: RegExp) {
-  const radio = page.getByRole('radio', { name })
-  if (await radio.count()) return radio.first()
-  const button = page.getByRole('button', { name })
-  return (await button.count()) ? button.first() : null
+/** Waits until X5's reference view has framed the region (the test hook is on in the test build). */
+async function ready(page: Page) {
+  await page.waitForFunction(
+    () => {
+      const d = (window as any).__xrayDebug
+      return !!d && d.ready && d.focusSeq > 0 && d.frameSeq === d.focusSeq
+    },
+    null,
+    { timeout: 90_000 },
+  )
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
 }
+
+type Box = { x: number; y: number; width: number; height: number }
+const intersects = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 
 function luminance(rgb: number[]): number {
   const [r, g, b] = rgb.map((v) => {
@@ -49,19 +55,20 @@ test('d1_badge: a solid dark chip at the top-left, contrast >= 4.5:1, no animati
   const main = (await page.locator('.xray-reference main').boundingBox())!
   expect(box.x - main.x).toBeLessThan(40)
   expect(box.y - main.y).toBeLessThan(40)
-  // no close / dismiss control anywhere in the labels, and the badge never goes away
-  const labels = page.getByTestId('xray-labels')
-  await expect(labels.getByRole('button')).toHaveCount(1)
-  await expect(labels.getByRole('button', { name: /close|dismiss|hide|×/i })).toHaveCount(0)
-  // no overlap with the highlighted bones (X5 reports the projected rect; checked whenever it is available)
-  const rects = await page.evaluate(() => (window as any).__xrayDebug ?? null)
-  if (rects?.highlightScreenRect) {
-    const h = rects.highlightScreenRect
-    const overlap = box.x < h.x + h.width && h.x < box.x + box.width && box.y < h.y + h.height && h.y < box.y + box.height
-    expect(overlap).toBe(false)
-  } else {
-    test.info().annotations.push({ type: 'pending', description: 'highlight rect comes from X5 (__xrayDebug); overlap checked after integration and in b3_region_matrix' })
-  }
+  // no close / dismiss control: the badge is the only button in its slot, the text panel has none, and it never goes away
+  const slot = page.locator('.xray-labels-slot')
+  await expect(slot.getByRole('button')).toHaveCount(1)
+  await expect(slot.getByRole('button', { name: /close|dismiss|hide|×/i })).toHaveCount(0)
+  await expect(page.getByTestId('xray-labels').getByRole('button')).toHaveCount(0)
+  // no overlap with the highlighted bones (X5 reports the projected rect once the view has framed the region)
+  await ready(page)
+  const rects = await page.evaluate(() => {
+    const { uvToScreen, ...d } = (window as any).__xrayDebug
+    void uvToScreen
+    return d
+  })
+  expect(rects.highlightScreenRect, 'X5 reports the highlight rect').toBeTruthy()
+  expect(intersects(box, rects.highlightScreenRect)).toBe(false)
   await shot(page, 'd1_badge')
   await badge.click()
   await expect(page.getByTestId('xray-about')).toBeVisible()
@@ -71,6 +78,48 @@ test('d1_badge: a solid dark chip at the top-left, contrast >= 4.5:1, no animati
   await expect(badge).toBeFocused() // focus returns to the badge
   await expect(badge).toBeVisible()
 })
+
+for (const vp of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`d1_panel_not_over_view: only the badge is over the 3D view; the text is below it (${vp.width}x${vp.height})`, async ({ page }) => {
+    await page.setViewportSize(vp)
+    await openXrayFixture(page, 'x6_f1_elbow') // elbow: a notes list, a partial highlight, and the camera on the region
+    await expect(page.getByTestId('xray-skeleton')).toBeVisible()
+    await ready(page)
+    const dbg = await page.evaluate(() => {
+      const { uvToScreen, ...d } = (window as any).__xrayDebug
+      void uvToScreen
+      return d
+    })
+    const labelIds = ['xray-labels', 'xray-subline', 'xray-adult-note', 'xray-notes']
+    for (const m of ['on_body', 'side_by_side', 'xray_only']) {
+      await page.getByTestId(`xray-mode-${m}`).click()
+      await expect(page.getByTestId('xray-skeleton')).toHaveAttribute('data-mode', m)
+      await ready(page)
+      const views = (await page.locator('.xray-views').boundingBox())!
+      const canvas = await page.locator('[data-testid="xray-skeleton"] canvas').boundingBox()
+      for (const id of labelIds) {
+        const el = page.getByTestId(id)
+        await expect(el, `${id} is always visible (${m})`).toBeVisible()
+        const b = (await el.boundingBox())!
+        expect(intersects(b, views), `${id} must not be over the 3D view / image panel (${m}, ${vp.width}px)`).toBe(false)
+        if (canvas) expect(intersects(b, canvas), `${id} must not be over the canvas (${m})`).toBe(false)
+        expect(b.y, `${id} is below the view (${m})`).toBeGreaterThanOrEqual(views.y + views.height - 1)
+      }
+      // the only thing over the view is the badge, and it stays off the highlighted bones
+      const badge = (await page.getByTestId('xray-badge').boundingBox())!
+      const d = await page.evaluate(() => {
+        const { uvToScreen, ...x } = (window as any).__xrayDebug
+        void uvToScreen
+        return x
+      })
+      if (m !== 'xray_only' && d.highlightScreenRect) expect(intersects(badge, d.highlightScreenRect), `badge vs highlight (${m})`).toBe(false)
+      expect(badge.x - views.x, `badge is at the top-left (${m})`).toBeLessThan(40)
+      expect(badge.y - views.y, `badge is at the top-left (${m})`).toBeLessThan(40)
+      if (m === 'on_body') await shot(page, `d1_panel_not_over_view_${vp.width}`)
+    }
+    void dbg
+  })
+}
 
 test('d1_badge: keyboard opens and closes About', async ({ page }) => {
   await openXrayFixture(page, 'knee_ap')
@@ -89,13 +138,15 @@ test('d2_subline: the exact sub-line is shown', async ({ page }) => {
 
 test('d3_plane_caption: "Your X-ray (original image)." in On body and Side by side', async ({ page }) => {
   await openXrayFixture(page, 'knee_ap')
-  const onBody = await modeControl(page, MODES[0])
-  test.skip(!onBody, 'needs the X5 shell (mode toggle + plane placement); runs on the integrated base')
-  for (const mode of MODES.slice(0, 2)) {
-    await (await modeControl(page, mode))!.click()
-    await expect(page.getByText(XRAY_COPY.planeCaption, { exact: true }).first()).toBeVisible()
+  await expect(page.getByTestId('xray-skeleton')).toBeVisible()
+  await ready(page)
+  for (const mode of ['on_body', 'side_by_side']) {
+    await page.getByTestId(`xray-mode-${mode}`).click()
+    await expect(page.getByTestId('xray-skeleton')).toHaveAttribute('data-mode', mode)
+    await ready(page)
+    await expect(page.getByText(XRAY_COPY.planeCaption, { exact: true }).first(), `caption in ${mode}`).toBeVisible()
+    await shot(page, `d3_plane_caption_${mode}`)
   }
-  await shot(page, 'd3_plane_caption')
 })
 
 test('d4_about: attribution with DOIs, "converted and decimated", "female subject, Visible Human", region source', async ({ page }) => {
@@ -152,17 +203,14 @@ test('d4_about_matches_source_txt: About attribution equals public/demo/whole-sk
 
 test('d6_adult_note: the exact adult note on every X-ray view', async ({ page }) => {
   await openXrayFixture(page, 'knee_ap')
+  await expect(page.getByTestId('xray-skeleton')).toBeVisible()
   await expect(page.getByTestId('xray-adult-note')).toHaveText(XRAY_COPY.adultNote)
-  const onBody = await modeControl(page, MODES[0])
-  if (!onBody) {
-    test.info().annotations.push({ type: 'pending', description: 'mode toggle comes from X5; all 3 modes re-checked on the integrated base' })
-  } else {
-    for (const mode of MODES) {
-      await (await modeControl(page, mode))!.click()
-      await expect(page.getByText(XRAY_COPY.adultNote, { exact: true })).toBeVisible()
-    }
+  for (const mode of ['on_body', 'side_by_side', 'xray_only']) {
+    await page.getByTestId(`xray-mode-${mode}`).click()
+    await expect(page.getByTestId('xray-skeleton')).toHaveAttribute('data-mode', mode)
+    await expect(page.getByText(XRAY_COPY.adultNote, { exact: true }), `adult note in ${mode}`).toBeVisible()
+    await shot(page, `d6_adult_note_${mode}`)
   }
-  await shot(page, 'd6_adult_note')
 })
 
 test('f1_elbow_note: an elbow shows the exact partial-reference note', async ({ page }) => {

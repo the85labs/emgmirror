@@ -224,6 +224,12 @@ test('b3_region_matrix: every region x side highlights the right bones; lumbar h
     // D1 (X5 part): badge rect and highlight rect never overlap
     if (!d.badgeRect || !d.highlightScreenRect) failures.push(`${tag}: missing rects`)
     else if (overlaps(d.badgeRect, d.highlightScreenRect)) failures.push(`${tag}: badge overlaps highlight`)
+    // D1 (X6 layout, 6 Dec): the text labels are in normal flow below the view, so none can cover the highlight
+    for (const id of ['xray-labels', 'xray-subline', 'xray-adult-note', 'xray-notes']) {
+      if (!(await page.getByTestId(id).count())) continue
+      const lr = await page.getByTestId(id).first().boundingBox()
+      if (lr && d.highlightScreenRect && overlaps(lr, d.highlightScreenRect)) failures.push(`${tag}: ${id} overlaps highlight`)
+    }
     // F1 (X5 rows): the elbow rows also carry the exact incomplete-joint note
     if (region.id === 'elbow') {
       const notes = await page.getByTestId('xray-notes').allInnerTexts()

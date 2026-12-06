@@ -21,9 +21,7 @@
 /* D1: a solid dark chip at the top-left of the 3D view. Fixed colours (not theme tokens) so the contrast is
    always >= 4.5:1 (white on #111 is about 18.9:1). No animation, no transition, no close control. */
 .xray-badge {
-  position: absolute;
-  top: 12px;
-  left: 12px;
+  position: relative; /* placed by the shell's `.xray-labels-slot` (top-left of the canvas) */
   z-index: 5;
   margin: 0;
   padding: 6px 12px;
@@ -41,12 +39,17 @@
   outline-offset: 2px;
 }
 
+/* The text labels (D2 sub-line, D6 adult note, notes): normal flow directly below the 3D view, at every width. They
+   are never positioned over the view, so the highlighted bones are never covered. */
 .xray-label-panel {
-  max-width: 46rem;
-  margin: 56px 16px 0;
+  position: static;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 60rem;
+  margin: 0;
   padding: 10px 14px;
   border-radius: 8px;
-  background: rgba(17, 17, 17, 0.86);
+  background: #111111;
   color: #f2f2f2;
   font: 14px/1.45 system-ui, sans-serif;
 }
@@ -117,6 +120,6 @@
 
 @media (max-width: 600px) {
   .xray-label-panel {
-    margin: 52px 8px 0;
+    padding: 8px 10px;
   }
 }

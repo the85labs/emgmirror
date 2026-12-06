@@ -5,7 +5,7 @@ import ConfirmForm from './ConfirmForm'
 import type { XrayMode } from './SkeletonView'
 // three.js stays out of the entry bundle: the skeleton view is its own chunk
 const SkeletonView = lazy(() => import('./SkeletonView'))
-import XrayLabels from './XrayLabels'
+import { XrayBadge, XrayLabelPanel } from './XrayLabels'
 import SkeletonChange from './SkeletonChange'
 import AboutModel from './AboutModel'
 
@@ -57,16 +57,18 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
           <ConfirmForm job={job} manifest={manifest} image={image} onConfirmed={setImage} />
         ) : (
           <>
-            {/* The labels have their own slot, so they never remount when the 3D chunk finishes loading (D1: the
-                badge is at the top-left of the view in every mode). */}
+            {/* Only the badge is overlaid on the 3D view (D1: top-left, every mode); it has its own slot, so it never
+                remounts when the 3D chunk finishes loading. */}
             <div className="xray-stage-wrap">
               <Suspense fallback={null}>
                 <SkeletonView base={base} manifest={manifest} image={image} mode={mode} t0={unlockedAt.current} />
               </Suspense>
               <div className="xray-labels-slot">
-                <XrayLabels manifest={manifest} image={image} onOpenAbout={() => setAboutOpen(true)} />
+                <XrayBadge onOpenAbout={() => setAboutOpen(true)} />
               </div>
             </div>
+            {/* The text labels (D2, D6, notes) are in normal flow below the view, never over the highlighted bones. */}
+            <XrayLabelPanel manifest={manifest} image={image} />
             <div className="xray-shell-bar">
               <div className="xray-modes" role="radiogroup" aria-label="Display">
                 {MODES.map((m) => {
