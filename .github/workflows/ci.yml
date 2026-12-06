@@ -55,7 +55,8 @@ jobs:
   viewer:
     name: viewer
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web/ct-viewer
@@ -97,6 +98,15 @@ jobs:
         env:
           CTAPP_PYTHON: python
         run: npx playwright test --trace off
+
+      # ANN-67: every E-state, the B3 region x side gallery and the B5 guardrail screenshots, for the PR
+      - name: Upload the X-ray screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ann-67-xray-screenshots
+          path: web/ct-viewer/test-results/ann-67/
+          if-no-files-found: ignore
 
       - name: Upload the end-to-end upload screenshot
         if: always()

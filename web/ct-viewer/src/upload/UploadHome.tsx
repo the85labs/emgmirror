@@ -4,6 +4,7 @@ import { rememberUploadName } from '../lib/jobs'
 import { emit } from '../lib/events'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
+import { xrayUploadRefusal } from '../xray/uploadChecks'
 
 type Phase =
   | { kind: 'idle' }
@@ -201,6 +202,8 @@ export default function UploadHome() {
   /** `redacted`: an X-ray covered in the browser (ANN-78); only these bytes are uploaded, never the chosen file. */
   async function start(files: File[], fromFolder: boolean, redacted?: { blob: Blob; name: string }) {
     if (!files.length || !consent) return
+    const refused = xrayUploadRefusal(files, fromFolder) // ANN-67: HEIC photos, several photos at once
+    if (refused) return setPhase({ kind: 'failed', message: refused })
     // an X-ray: the user covers printed details first (RedactStep); the upload starts with the covered image
     if (isXrayUpload(files, fromFolder) && !redacted) {
       setPhase({ kind: 'xray', file: files[0] })
