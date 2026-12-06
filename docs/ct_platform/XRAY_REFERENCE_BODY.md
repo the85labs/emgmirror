@@ -407,6 +407,12 @@ user-chosen region) in about a week. It needs no backend DICOM work.
   task, evidence and validation.
 - That the region was "detected". It was read from metadata and confirmed by the user, or chosen by the user.
 
+CI enforces the wording (ANN-67 D5): `scripts/lint_xray_copy.py` fails on banned words in X-ray-mode copy.
+X-ray-mode copy means the `XRAY_COPY` object in `web/ct-viewer/src/ui/copy.ts`, the JSX text and visible
+attributes (alt, title, aria-label, placeholder, label) of files under `web/ct-viewer/src/xray/`, and
+marketing files whose path names the X-ray. The only allow-listed strings are the D1 badge and the D2
+sub-line; the script's docstring has the full rules.
+
 ## 8. Open questions for product (APM / Senior PM)
 
 1. **Elbow:** ship with the partial-elbow note (recommended for speed), drop elbow from the MVP, or switch

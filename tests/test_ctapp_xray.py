@@ -213,7 +213,7 @@ def test_metadata_allowlist_extracted(tmp_path):
     assert info["xray"] == {
         "modality": "DX", "BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "L",
         "Laterality": "L", "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
-        "rows": ROWS, "columns": COLS,
+        "PatientOrientation": None, "rows": ROWS, "columns": COLS,
     }
     on_disk = json.loads((job / "intake.json").read_text())
     assert on_disk["xray"] == info["xray"] and on_disk["kind"] == "xray_2d"
@@ -310,7 +310,7 @@ def test_png_text_chunks_are_stripped(tmp_path):
     assert info["modality"] == "XR" and info["source_format"] == "PNG"
     assert info["xray"] == {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None,
                             "ImageLaterality": None, "Laterality": None, "PixelSpacing": None,
-                            "ImagerPixelSpacing": None, "rows": ROWS, "columns": COLS}
+                            "ImagerPixelSpacing": None, "PatientOrientation": None, "rows": ROWS, "columns": COLS}
     assert png_chunks(job / "result" / "xray.png") == ["IHDR", "IDAT", "IEND"]
     assert np.array_equal(display(job), np.clip(phantom() / 16, 0, 255).astype(np.uint8))  # 8-bit: shown as is
     assert_no_phi(job, extra=EXIF_PHI)
@@ -384,13 +384,13 @@ def test_zip_with_several_xrays_is_refused(tmp_path):
     with zipfile.ZipFile(job / "upload.zip", "w") as zf:
         for k in range(2):
             zf.write(write_xray_dicom(tmp_path / "src" / f"x{k}.dcm", "DX"), f"x{k}.dcm")
-    assert intake.list_candidates(job / "upload.zip", job, 10**9)["error"].startswith("This ZIP holds 2 X-ray images")
-    with pytest.raises(ValueError, match="Upload one X-ray at a time"):
+    assert intake.list_candidates(job / "upload.zip", job, 10**9)["error"] == intake.XRAY_MULTIPLE
+    with pytest.raises(ValueError, match="One X-ray at a time for now"):
         intake.normalize_upload(job / "upload.zip", job, job / "ct.nii.gz", 10**9)
 
 
 @pytest.mark.parametrize("case,message", [
-    ("ct_slice", "single CT or MRI slice"),
+    ("ct_slice", "This looks like a CT or MRI scan, not an X-ray."),
     ("mammo", "Mammograms are not supported"),
     ("garbage", "couldn't read the image"),
     ("truncated_png", "couldn't read the image"),
