@@ -456,3 +456,15 @@ dialog.downloads::backdrop { background: rgba(10, 14, 20, 0.45); }
 .link-readout.off { color: #f3d9a4; }
 .model-view .link-readout { bottom: 60px; }
 @media (max-width: 760px) { .link-readout { left: 8px; right: 8px; bottom: 8px; max-width: none; } .model-view .link-readout { bottom: auto; top: 52px; } }
+
+/* ANN-30: delete an upload */
+button.danger { color: var(--danger-text); }
+button.primary.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-text); font-weight: 650; }
+dialog.confirm-delete { width: min(480px, calc(100vw - 32px)); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+dialog.confirm-delete::backdrop { background: rgba(10, 14, 20, 0.55); }
+dialog.confirm-delete h2 { margin: 0 0 8px; font-size: 18px; }
+dialog.confirm-delete .del-name { font-weight: 650; overflow-wrap: anywhere; }
+dialog.confirm-delete .job-actions { justify-content: flex-end; }
+.deleted-notice { max-width: 560px; margin: 15vh auto 0; padding: 0 16px; color: var(--text); }
+.deleted-notice h1 { font-size: 24px; margin-bottom: 8px; }
+.deleted-notice .button-link { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 12px; min-height: 32px; text-decoration: none; }

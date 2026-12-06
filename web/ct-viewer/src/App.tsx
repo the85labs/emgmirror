@@ -21,6 +21,8 @@ import { isApproved, loadRecord, saveRecord, versionOf, type AuditEvent, type Ed
 import ReviewPanel from './review/ReviewPanel'
 import StatusBar from './ui/StatusBar'
 import JobFailed from './ui/JobFailed'
+import DeleteJob, { Deleted } from './ui/DeleteJob'
+import { jobFromBase } from './lib/jobs'
 import ProcessingReport from './ui/ProcessingReport'
 import FindingsPanel from './ui/FindingsPanel'
 import OrientationMarkers from './ui/OrientationMarkers'
@@ -62,6 +64,14 @@ export default function App() {
   // upload results: the job id (when opened from the upload page) and the preview shown until the 3D model is built
   const job = useMemo(() => validJob(new URLSearchParams(location.search).get('job')), [])
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  // ANN-30: the upload this page shows, for "Delete upload" (from ?job= or a /results/<job>/ address)
+  const deleteTarget = useMemo(() => job ?? jobFromBase(base), [job, base])
+  const [deletedAt, setDeletedAt] = useState<string | null>(null)
+  const onDeleted = useCallback((at: string) => {
+    setJobStatus(null) // stops following the job
+    setDeletedAt(at)
+    history.replaceState(null, '', '/') // the deleted upload's address is not kept in this history entry
+  }, [])
   const [preview, setPreview] = useState<Preview | null>(null)
   const manifestLoading = useRef(false)
   const previewLoading = useRef(false)
@@ -573,8 +583,11 @@ export default function App() {
       </div>
     ) : null
 
+  // ANN-30: once deleted, nothing of the upload is shown again
+  if (deletedAt) return <Deleted deletedAt={deletedAt} />
+
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
-  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} />
+  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={deleteTarget} onDeleted={onDeleted} />
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>
@@ -631,6 +644,7 @@ export default function App() {
               {COPY.downloads}
             </button>
           )}
+          {deleteTarget && !reference && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
           <a className="new-scan" href="/">
             New scan
           </a>

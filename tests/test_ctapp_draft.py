@@ -24,7 +24,7 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from emgmirror.ctapp import failures, server  # noqa: E402
+from emgmirror.ctapp import auth, failures, server  # noqa: E402
 
 JOB = "0123456789abcdef01234567"
 
@@ -50,7 +50,7 @@ def job_dir(tmp_path, monkeypatch):
     d.mkdir()
     (d / "upload.nii.gz").write_bytes(b"x")
     (d / "intake.json").write_text(json.dumps({"adapter": "synthetic"}), encoding="utf-8")
-    server._status(d, state="queued", step="received")
+    server._status(d, state="queued", step="received", owner_id=auth.owner_id(auth.DEV_USER))
 
     def fake_to_nifti(job, d):
         out = d / "ct.nii.gz"

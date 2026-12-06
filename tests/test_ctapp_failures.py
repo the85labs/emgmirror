@@ -20,7 +20,7 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from emgmirror.ctapp import failures, server  # noqa: E402
+from emgmirror.ctapp import auth, failures, server  # noqa: E402
 from emgmirror.ctapp.modality import XRAY_MESSAGE  # noqa: E402
 
 JOB = "0123456789abcdef01234567"
@@ -35,7 +35,7 @@ def job_dir(tmp_path, monkeypatch):
     d = jobs / JOB
     d.mkdir()
     (d / "upload.nii.gz").write_bytes(b"stored upload")
-    server._status(d, state="running", step="segmenting")
+    server._status(d, state="running", step="segmenting", owner_id=auth.owner_id(auth.DEV_USER))
     return d
 
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
+import { loadConfig, rememberUploadName } from '../lib/jobs'
+import { COPY } from '../ui/copy'
 
 type Phase =
   | { kind: 'idle' }
@@ -162,9 +164,12 @@ export default function UploadHome() {
   const fileRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
+  // ANN-30: retention wording comes only from the server's config (no timing promise until it is set)
+  const [retentionDays, setRetentionDays] = useState<number | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
+    void loadConfig().then((c) => setRetentionDays(c?.retention_days ?? null))
   }, [])
 
   // poll the job until the scan can be viewed (the 3D volume, right after reading), then open the viewer;
@@ -217,6 +222,8 @@ export default function UploadHome() {
       }
       setPhase({ kind: 'uploading', pct: 0 })
       const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
+      // kept in this tab only, so the delete dialog can name the upload; never sent to the server
+      rememberUploadName(job, fromFolder || files.length > 1 ? `${files.length} files` : one.name)
       // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
       const listing = /\.zip$/i.test(name) ? await loadSeries(job) : null
       if (listing?.selectable) {
@@ -313,7 +320,7 @@ export default function UploadHome() {
             <label className="consent">
               <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
               <span>
-                I understand this is a research tool, not a medical device. Uploaded source files and derived processing data are stored on the processing server. Jobs are eligible for cleanup after the configured retention period (default 24 hours); cleanup runs when a later upload creates a job. Original DICOM files may contain identifying information.
+                I understand this is a research tool, not a medical device. Uploaded source files and derived processing data are stored on the processing server, visible only to you. {COPY.retention(retentionDays)} Original DICOM files may contain identifying information.
               </span>
             </label>
 

@@ -10,6 +10,21 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
 
 self.addEventListener('message', (e) => {
   const msg = e.data || {}
+  // ANN-30: a deleted upload leaves no copy here (the page also clears Cache Storage itself)
+  if (msg.type === 'forget' && /^[0-9a-f]{24}$/.test(msg.job || '')) {
+    e.waitUntil(
+      (async () => {
+        for (const name of await caches.keys()) {
+          const cache = await caches.open(name)
+          for (const req of await cache.keys()) {
+            const url = new URL(req.url)
+            if (url.pathname.startsWith(`/results/${msg.job}/`) || url.pathname.startsWith(`/api/jobs/${msg.job}`) || url.search.includes(msg.job)) await cache.delete(req)
+          }
+        }
+      })(),
+    )
+    return
+  }
   if (msg.type !== 'save') return
   e.waitUntil(
     (async () => {

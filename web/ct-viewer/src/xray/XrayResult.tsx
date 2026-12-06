@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
 import { join, type Manifest } from '../lib/manifest'
+import DeleteJob from '../ui/DeleteJob'
 
 /** Minimal result view for a single X-ray (`kind: "xray_2d"`, ANN-65): the display image with a "2D X-ray" label.
  * The reference-skeleton view is a later story (ANN-67). */
-export default function XrayResult({ base, manifest }: { base: string; manifest: Manifest }) {
+export default function XrayResult({ base, manifest, job, onDeleted }: { base: string; manifest: Manifest; job?: string | null; onDeleted?: (at: string) => void }) {
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
@@ -15,6 +16,7 @@ export default function XrayResult({ base, manifest }: { base: string; manifest:
       <header>
         <span className="xray-label">2D X-ray</span>
         <span className="xray-ruo">For research and education only.</span>
+        {job && onDeleted && <DeleteJob job={job} onDeleted={onDeleted} />}
       </header>
       <main id="main">
         {warnings.length > 0 && (
