@@ -407,10 +407,12 @@ test('c7_measure_hooks: modelReadyMs, avgFrameMs, gl info and dimMode are expose
   expect(d0.modelReadyMs).toBeGreaterThanOrEqual(d0.glbMs) // counted from the unlock, so it includes the GLB time
   expect(typeof d0.gl.renderer).toBe('string')
   expect(d0.gl.maxTextureSize === 'unknown' || d0.gl.maxTextureSize > 0).toBe(true)
+  // dimMode is asserted BEFORE the rotation: on a slow software renderer the rotation itself may (correctly) trip the
+  // slow-frame fallback and flip it to 'opaque', which would make an assertion after it flaky.
+  expect(d0.dimMode).toBe('peel')
   const avg = await page.evaluate(() => (window as any).__xrayDebug.measureFrames(1000))
   expect(avg).toBeGreaterThan(0)
   expect((await debug(page)).avgFrameMs).toBe(avg)
-  expect((await debug(page)).dimMode).toBe('peel')
 })
 
 test('c7_fallback_dimming: a weak device dims with opaque/alpha blending, still accent + dimmed', async ({ page }) => {
