@@ -251,7 +251,9 @@ export default function SkeletonView(props: {
   }, [engine, geom, focus, side, indexById, regionSet, contextIds])
 
   // ---------------------------------------------------------------- test hook + overlay positions
-  const dbg = useRef<SkeletonDebug>({
+  const dbg = useRef<SkeletonDebug | null>(null)
+  // Built only in test-hook builds: the literal below is dead code (and gone from the bundle) in production.
+  if (TEST_HOOKS && !dbg.current) dbg.current = {
     mode,
     assetUrl: manifest.reference.glb,
     highlighted: [],
@@ -280,7 +282,7 @@ export default function SkeletonView(props: {
     modelReadyMs: null,
     triangles: null,
     dimMode: 'peel',
-  })
+  }
   const live = useRef({ geom, probes, planeOn, mirrored, focus, mode })
   live.current = { geom, probes, planeOn, mirrored, focus, mode }
 
@@ -291,7 +293,7 @@ export default function SkeletonView(props: {
 
   useEffect(() => {
     if (!TEST_HOOKS) return
-    const d = dbg.current
+    const d = dbg.current!
     d.mode = mode
     d.highlighted = (highlight?.bones ?? []).filter((b) => !b.dimmed).map((b) => b.id)
     d.imageAspect = aspect
@@ -347,7 +349,7 @@ export default function SkeletonView(props: {
       if (top) cap.style.transform = `translate(${Math.round(top.x - r.left)}px, ${Math.round(top.y - r.top)}px) translate(-50%, -100%)`
     }
     if (!TEST_HOOKS) return
-    const d = dbg.current
+    const d = dbg.current!
     d.frameSeq = focus?.seq ?? 0
     if (mode === 'xray_only') return
     // D1: the on-screen rectangle of the highlighted bones (focus parts), clipped to the 3D view
@@ -372,8 +374,8 @@ export default function SkeletonView(props: {
   const onEngine = useCallback((e: ModelEngine | null) => setEngine(e), [])
   const onLoaded = useCallback((info: { ms: number; triangles: number }) => {
     if (TEST_HOOKS) {
-      dbg.current.modelReadyMs = Math.round(info.ms)
-      dbg.current.triangles = info.triangles
+      dbg.current!.modelReadyMs = Math.round(info.ms)
+      dbg.current!.triangles = info.triangles
     }
     setReady(true)
   }, [])
