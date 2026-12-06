@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
+import { ERROR_COPY, XRAY_COPY } from '../xray/copy'
 
 type Phase =
   | { kind: 'idle' }
@@ -8,7 +9,7 @@ type Phase =
   | { kind: 'choosing'; job: string; listing: SeriesListing; choice: string; starting: boolean }
   | { kind: 'xray'; file: File }
   | { kind: 'processing'; job: string; step: string; since: number }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; code?: string }
 
 const STEP_LABEL: Record<string, string> = {
   received: 'Waiting in line',
@@ -35,6 +36,26 @@ export function isXrayUpload(files: File[], fromFolder: boolean): boolean {
   return !fromFolder && files.length === 1 && XRAY_FILE.test(files[0].name)
 }
 export const XRAY_WARNING = 'X-rays can show names or hospital details inside the image. Crop them out before uploading.'
+
+/**
+ * ANN-67 E11 (client half): several files picked (not a folder) where at least one is a PNG or JPEG. Those can only be
+ * X-ray images, and the MVP takes one X-ray per upload, so nothing is uploaded. Several `.dcm` files on their own may
+ * be the slices of one CT/MR series, so they still go to the server, which refuses a multi-X-ray upload with
+ * 422 `xray_one_at_a_time` at `/series` (E11 server half, X3b).
+ */
+const PHOTO_FILE = /\.(png|jpe?g)$/i
+export function isMultiXrayPick(files: File[], fromFolder: boolean): boolean {
+  return !fromFolder && files.length > 1 && files.some((f) => PHOTO_FILE.test(f.name))
+}
+
+/** An upload the server refused before processing (e.g. 422 at `/series`), with its stable code when it sends one. */
+class UploadRefused extends Error {
+  readonly code: string | undefined
+  constructor(message: string, code?: string) {
+    super(message)
+    this.code = code
+  }
+}
 
 async function api(method: string, url: string, body?: Blob): Promise<any> {
   let last: unknown
@@ -77,7 +98,7 @@ export interface SeriesCandidate {
 }
 
 export interface SeriesListing {
-  kind: 'dicom' | 'volumes' | 'volume'
+  kind: 'dicom' | 'volumes' | 'volume' | 'xray'
   /** more than one usable candidate: the user may choose */
   selectable: boolean
   default: string | null
@@ -113,7 +134,13 @@ export function describeCandidate(c: SeriesCandidate): { title: string; detail: 
 async function loadSeries(job: string): Promise<SeriesListing | null> {
   const r = await fetch(`/api/jobs/${job}/series`)
   const j = await r.json().catch(() => ({}))
-  if (r.status === 422) throw new Error(j.detail || 'The scan could not be read.')
+  if (r.status === 422) {
+    // ANN-67 X3b sends {error_code, message} (top level or under FastAPI's `detail`); older servers a plain detail
+    const d = j.detail
+    const code: string | undefined = j.error_code ?? (d && typeof d === 'object' ? d.error_code : undefined)
+    const text = typeof d === 'string' ? d : (d?.message ?? j.message)
+    throw new UploadRefused((code && ERROR_COPY[code]) || text || 'The scan could not be read.', code)
+  }
   return r.ok && Array.isArray(j.candidates) ? (j as SeriesListing) : null
 }
 
@@ -194,11 +221,17 @@ export default function UploadHome() {
 
   async function start(files: File[], fromFolder: boolean, xrayConfirmed = false) {
     if (!files.length) return
+    // E11: one X-ray at a time; several images picked together are refused before anything is sent
+    if (isMultiXrayPick(files, fromFolder)) {
+      setPhase({ kind: 'failed', message: XRAY_COPY.e11OneAtATime, code: 'xray_one_at_a_time' })
+      return
+    }
     // an X-ray: show the burned-in text warning first; the upload starts when the user confirms
     if (isXrayUpload(files, fromFolder) && !xrayConfirmed) {
       setPhase({ kind: 'xray', file: files[0] })
       return
     }
+    let job: string | null = null
     try {
       let blob: Blob
       let name: string
@@ -216,9 +249,12 @@ export default function UploadHome() {
         name = 'scan.zip'
       }
       setPhase({ kind: 'uploading', pct: 0 })
-      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
+      job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
       // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
       const listing = /\.zip$/i.test(name) ? await loadSeries(job) : null
+      // an X-ray ZIP the server already says it cannot take (e.g. several images, E11): never start it.
+      // X3b answers 422 with a code instead; this covers servers that report it in the listing.
+      if (listing?.kind === 'xray' && listing.error && !listing.candidates.some((c) => c.usable)) throw new UploadRefused(listing.error)
       if (listing?.selectable) {
         const usable = listing.candidates.filter((c) => c.usable && c.id !== null)
         setPhase({ kind: 'choosing', job, listing, choice: listing.default ?? usable[0]?.id ?? '', starting: false })
@@ -227,7 +263,11 @@ export default function UploadHome() {
       await startJob(job)
       setPhase({ kind: 'processing', job, step: 'received', since: Date.now() })
     } catch (e) {
-      setPhase({ kind: 'failed', message: (e as Error).message })
+      if (e instanceof UploadRefused && job) {
+        // refused before processing (E11): nothing is kept. X3b deletes the job on its side; this is a backstop.
+        void fetch(`/api/jobs/${job}`, { method: 'DELETE' }).catch(() => undefined)
+      }
+      setPhase({ kind: 'failed', message: (e as Error).message, code: e instanceof UploadRefused ? e.code : undefined })
     }
   }
 
@@ -375,9 +415,9 @@ export default function UploadHome() {
           </div>
         )}
         {phase.kind === 'failed' && (
-          <div className="progress-card failed" role="alert">
+          <div className="progress-card failed" role="alert" data-testid="upload-failed" data-error-code={phase.code}>
             <p className="pc-title">That did not work</p>
-            <p>{phase.message}</p>
+            <p data-testid="upload-failed-message">{phase.message}</p>
             <button className="primary" onClick={() => setPhase({ kind: 'idle' })}>
               Try another scan
             </button>

@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import zlib from 'node:zlib'
+import { shot } from './e2e/server'
 
 // ANN-65: a single X-ray (DICOM, PNG or JPEG) shows the burned-in text warning before anything is uploaded, then
 // uploads under a generic name; an `xray_2d` result opens as a labelled 2D image. The job API and result folder are
@@ -131,3 +132,100 @@ test('an xray_2d result opens as a labelled 2D image', async ({ page }) => {
   await expect(page.getByRole('tab', { name: '3D model' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
+
+// ---- ANN-67 X4: E11 (one X-ray at a time) on the upload page, and the X-ray failure copy (E5, E8)
+
+const E11 = 'One X-ray at a time for now. Upload the next one after this.'
+
+/** Record every API call the upload page makes; job creation, parts and start answer like the server. */
+async function stubUploadApi(page: Page, series?: { status: number; json: unknown }) {
+  const calls: string[] = []
+  page.on('request', (r) => {
+    const u = new URL(r.url())
+    if (u.pathname.startsWith('/api/')) calls.push(`${r.method()} ${u.pathname}`)
+  })
+  await page.route('**/api/jobs?**', (r) => r.fulfill({ json: { job: JOB } }))
+  await page.route(`**/api/jobs/${JOB}/part?**`, (r) => r.fulfill({ json: { received: 1, size: 1 } }))
+  await page.route(`**/api/jobs/${JOB}/series`, (r) => r.fulfill(series ?? { json: { kind: 'dicom', selectable: false, default: null, candidates: [] } }))
+  await page.route(`**/api/jobs/${JOB}/start**`, (r) => r.fulfill({ json: { job: JOB, position: 0 } }))
+  await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill(r.request().method() === 'DELETE' ? { json: { deleted: true } } : { json: { state: 'running', step: 'reading' } }))
+  await page.goto('./')
+  await page.getByRole('checkbox').check()
+  return calls
+}
+
+async function pickFiles(page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Choose a file' }).click()
+  await (await chooser).setFiles(files)
+}
+
+test('e11_multi_upload: several X-ray images picked together are refused before anything is uploaded', async ({ page }) => {
+  const calls = await stubUploadApi(page)
+  await pickFiles(page, [
+    { name: 'knee_1.png', mimeType: 'image/png', buffer: PNG },
+    { name: 'knee_2.jpg', mimeType: 'image/jpeg', buffer: PNG },
+  ])
+  const failed = page.getByTestId('upload-failed')
+  await expect(failed).toHaveAttribute('data-error-code', 'xray_one_at_a_time')
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(E11)
+  await shot(page, 'e11_multi_upload_client')
+  expect(calls).toEqual([]) // no job, no upload
+  await page.getByRole('button', { name: 'Try another scan' }).click()
+  await expect(page.getByText('Drop the scan here')).toBeVisible()
+})
+
+test('e11_multi_upload: several .dcm files are not blocked in the browser (they may be one CT series)', async ({ page }) => {
+  const calls = await stubUploadApi(page)
+  await pickFiles(page, [1, 2, 3].map((n) => ({ name: `IM000${n}.dcm`, mimeType: 'application/dicom', buffer: Buffer.alloc(200, n) })))
+  await expect(page.getByText('Working on your scan')).toBeVisible()
+  expect(calls).toContain(`POST /api/jobs/${JOB}/start`)
+})
+
+test('e11_multi_upload: a 422 xray_one_at_a_time at /series shows the copy, starts nothing and deletes the job', async ({ page }) => {
+  // the X3b answer (FastAPI puts a dict detail under `detail`)
+  const calls = await stubUploadApi(page, { status: 422, json: { detail: { error_code: 'xray_one_at_a_time', message: 'This ZIP holds 3 X-ray images.' } } })
+  await pickFiles(page, [{ name: 'xrays.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'latin1') }])
+  await expect(page.getByTestId('upload-failed')).toHaveAttribute('data-error-code', 'xray_one_at_a_time')
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(E11)
+  await expect.poll(() => calls).toContain(`DELETE /api/jobs/${JOB}`)
+  expect(calls).not.toContain(`POST /api/jobs/${JOB}/start`)
+})
+
+test('e11_multi_upload: an X-ray listing that refuses the ZIP is never started and the job is deleted', async ({ page }) => {
+  const error = 'This ZIP holds 3 X-ray images. Upload one X-ray at a time, as a single DICOM file, PNG or JPEG.'
+  const calls = await stubUploadApi(page, {
+    status: 200,
+    json: { kind: 'xray', selectable: false, default: null, error, candidates: [{ id: null, name: 'X-ray image', usable: false, default: false, problems: [error] }] },
+  })
+  await pickFiles(page, [{ name: 'xrays.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'latin1') }])
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(error)
+  await expect.poll(() => calls).toContain(`DELETE /api/jobs/${JOB}`)
+  expect(calls).not.toContain(`POST /api/jobs/${JOB}/start`)
+})
+
+test('e11_multi_upload: an older server 422 without a code still shows its own message', async ({ page }) => {
+  await stubUploadApi(page, { status: 422, json: { detail: 'This ZIP holds 2 X-ray images. Upload one X-ray at a time, as a single DICOM file, PNG or JPEG.' } })
+  await pickFiles(page, [{ name: 'xrays.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'latin1') }])
+  await expect(page.getByTestId('upload-failed-message')).toHaveText(/This ZIP holds 2 X-ray images/)
+  await expect(page.getByTestId('upload-failed')).not.toHaveAttribute('data-error-code', /./)
+})
+
+for (const [code, ac, copy] of [
+  ['xray_unreadable', 'e8_undecodable', "We couldn't read the image in this file."],
+  ['xray_volume', 'e5_volume_in_xray', 'This looks like a CT or MRI scan, not an X-ray.'],
+] as const) {
+  test(`${ac}: a failed X-ray job with error_code ${code} shows the AC copy, no 3D view`, async ({ page }) => {
+    await page.route(`**/api/jobs/${JOB}`, (r) =>
+      r.fulfill({ json: { state: 'failed', step: 'reading', error: 'Server text that the copy replaces.', error_class: 'input_refused', error_code: code, retryable: false } }),
+    )
+    await page.route((url) => url.pathname.startsWith('/r/'), (r) => r.fulfill({ status: 404, body: '' }))
+    await page.goto(`./?result=/r/&job=${JOB}`)
+    const failed = page.getByTestId('job-failed').first()
+    await expect(failed).toHaveAttribute('data-error-code', code)
+    await expect(failed.getByTestId('job-error')).toHaveText(copy)
+    await expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(0) // refused input: retrying gives the same answer
+    await expect(page.getByTestId('xray-reference')).toHaveCount(0)
+    await shot(page, `${ac}_screen`)
+  })
+}

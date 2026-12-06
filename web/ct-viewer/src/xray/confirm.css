@@ -1,1 +1,30 @@
 /* ANN-67 X4 owns this file. Scoped styles for src/xray (confirm). Do not edit src/styles.css (X4 only). */
+.xray-confirm-form { max-width: 960px; margin: 0 auto; padding: 24px 16px 40px; color: var(--text); }
+.xray-confirm-form h1 { font-size: 22px; margin: 0 0 6px; }
+.xray-confirm-form .xcf-intro { margin: 0 0 18px; color: var(--muted); }
+.xcf-body { display: grid; grid-template-columns: minmax(180px, 320px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.xcf-thumb { margin: 0; background: #000; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.xcf-thumb img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; }
+.xcf-fields { display: grid; gap: 16px; }
+.xcf-field { display: grid; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.xcf-field > label, .xcf-field > legend { font-weight: 600; display: flex; align-items: center; gap: 8px; padding: 0; }
+.xcf-field select { font: inherit; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel); color: var(--text); max-width: 420px; }
+.xcf-field select[aria-invalid='true'] { border-color: var(--warn-text); }
+.xcf-radios { display: flex; flex-wrap: wrap; gap: 8px; }
+.xcf-radios label { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); cursor: pointer; }
+.xcf-radios label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.xcf-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--info-bg); color: var(--info-text); }
+.xcf-msg { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-text); }
+.xcf-suggestion { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--info-bg); color: var(--info-text); }
+.xcf-suggestion button.link { color: inherit; text-decoration: underline; font: inherit; padding: 0; }
+.xcf-notes { margin: 0; padding: 10px 12px 10px 28px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-text); display: grid; gap: 4px; }
+.xcf-error { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--danger-bg); color: var(--danger-text); }
+.xcf-fields button[type='submit'] { justify-self: start; min-width: 140px; padding: 10px 18px; border-radius: var(--radius); border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; cursor: pointer; }
+.xcf-fields button[type='submit']:disabled { background: var(--panel-2); border-color: var(--border); color: var(--muted); opacity: 1; cursor: not-allowed; }
+.xcf-field > div[id] { display: grid; gap: 6px; }
+.xcf-field > div[id]:empty { display: none; }
+.xray-confirm-form :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .xcf-body { grid-template-columns: 1fr; }
+  .xcf-thumb img { max-height: 260px; }
+}
