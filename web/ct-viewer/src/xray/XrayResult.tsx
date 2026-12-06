@@ -14,7 +14,7 @@ export default function XrayResult({ base, manifest }: { base: string; manifest:
     <div className="xray-result" data-testid="xray-result">
       <header>
         <span className="xray-label">2D X-ray</span>
-        <span className="xray-ruo">Research use only. Not for diagnosis or surgical planning.</span>
+        <span className="xray-ruo">For research and education only.</span>
       </header>
       <main id="main">
         {warnings.length > 0 && (

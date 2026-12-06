@@ -773,6 +773,33 @@ def health():
     return JSONResponse({"ok": True, "queue": work.qsize()})
 
 
+# ------------------------------------------------------------------ X-ray confirm (ANN-67)
+@app.get("/api/xray/regions")
+def xray_regions_vocabulary():
+    """The body areas, views and sides of the X-ray confirm form (``xray_confirm.vocabulary_payload``)."""
+    from emgmirror.ctapp.xray_confirm import vocabulary_payload
+
+    return vocabulary_payload()
+
+
+@app.post("/api/jobs/{job}/xray/confirm")
+async def xray_confirm(job: str, request: Request):
+    """Store the user's confirmed body area, view and side for a finished X-ray job (``xray_confirm.confirm``)."""
+    from emgmirror.ctapp.xray_confirm import ConfirmError, confirm
+
+    d = _job_dir(job)
+    try:
+        body = json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    try:
+        entry = confirm(d, body)
+    except ConfirmError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    _log(job, f"x-ray confirmed ({entry['by']})")
+    return {"job": job, "xray_confirmed": entry}
+
+
 if WEB.is_dir():
     app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
 
