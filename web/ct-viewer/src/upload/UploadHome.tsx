@@ -3,6 +3,7 @@ import { zipSync } from 'fflate'
 import { rememberUploadName } from '../lib/jobs'
 import { emit } from '../lib/events'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
+import RedactStep from './RedactStep'
 
 type Phase =
   | { kind: 'idle' }
@@ -37,7 +38,7 @@ const XRAY_FILE = /\.(dcm|png|jpe?g)$/i
 export function isXrayUpload(files: File[], fromFolder: boolean): boolean {
   return !fromFolder && files.length === 1 && XRAY_FILE.test(files[0].name)
 }
-export const XRAY_WARNING = 'X-rays can show names or hospital details inside the image. Crop them out before uploading.'
+export const XRAY_WARNING = 'X-rays can show names or hospital details inside the image.'
 
 async function api(method: string, url: string, body?: Blob): Promise<any> {
   let last: unknown
@@ -197,10 +198,11 @@ export default function UploadHome() {
     }
   }, [phase])
 
-  async function start(files: File[], fromFolder: boolean, xrayConfirmed = false) {
+  /** `redacted`: an X-ray covered in the browser (ANN-78); only these bytes are uploaded, never the chosen file. */
+  async function start(files: File[], fromFolder: boolean, redacted?: { blob: Blob; name: string }) {
     if (!files.length || !consent) return
-    // an X-ray: show the burned-in text warning first; the upload starts when the user confirms
-    if (isXrayUpload(files, fromFolder) && !xrayConfirmed) {
+    // an X-ray: the user covers printed details first (RedactStep); the upload starts with the covered image
+    if (isXrayUpload(files, fromFolder) && !redacted) {
       setPhase({ kind: 'xray', file: files[0] })
       return
     }
@@ -211,10 +213,13 @@ export default function UploadHome() {
       if (files.length === 1 && /\.(nhdr|mhd|hdr|img|raw|zraw)$/i.test(one.name)) {
         throw new Error('This format uses paired files. Select the header and its data file together, or choose the folder containing the complete scan.')
       }
-      if (!fromFolder && files.length === 1 && (/\.(zip|nii|nii\.gz|nrrd|mha)$/i.test(one.name) || isXrayUpload(files, fromFolder))) {
-        blob = one
+      if (redacted) {
         // an X-ray's file name often holds the patient's name: the server only needs the type
-        name = isXrayUpload(files, fromFolder) ? `xray.${one.name.split('.').pop()!.toLowerCase()}` : one.name
+        blob = redacted.blob
+        name = redacted.name
+      } else if (!fromFolder && files.length === 1 && /\.(zip|nii|nii\.gz|nrrd|mha)$/i.test(one.name)) {
+        blob = one
+        name = one.name
       } else {
         setPhase({ kind: 'packing', files: files.length })
         blob = await packFolder(files)
@@ -336,12 +341,7 @@ export default function UploadHome() {
               {XRAY_WARNING}
             </p>
             <p className="pc-note">The X-ray is shown as a 2D image. No 3D model is built from it.</p>
-            <div className="drop-actions series-actions">
-              <button className="primary" onClick={() => void start([phase.file], false, true)}>
-                Upload this X-ray
-              </button>
-              <button onClick={() => setPhase({ kind: 'idle' })}>Choose another file</button>
-            </div>
+            <RedactStep file={phase.file} onUpload={(blob, name) => void start([phase.file], false, { blob, name })} onCancel={() => setPhase({ kind: 'idle' })} />
           </div>
         )}
         {phase.kind === 'packing' && <Progress title={`Preparing ${phase.files} files`} />}

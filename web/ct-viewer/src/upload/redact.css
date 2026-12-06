@@ -1,0 +1,15 @@
+/* ANN-78: covering printed names on an X-ray before upload (upload home, dark theme) */
+.redact { margin-top: 14px; display: grid; gap: 10px; }
+.redact-title { margin: 0; font-size: 18px; font-weight: 750; color: #fff; }
+.redact-help { margin: 0; color: #c3cee0; font-size: 14px; }
+.redact-stage { position: relative; margin: 0 auto; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; border-radius: 6px; overflow: hidden; }
+.redact-canvas { display: block; width: 100%; height: 100%; }
+.redact-box { position: absolute; background: #000; outline: 2px solid #ffd98a; outline-offset: 0; cursor: move; touch-action: none; }
+.redact-box.on { outline: 3px solid #7eb0ff; }
+.redact-box:focus-visible { outline: 3px solid #fff; box-shadow: 0 0 0 5px #1f5fb8; }
+.redact-handle { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; border-radius: 50%; background: #7eb0ff; border: 2px solid #0a1220; cursor: nwse-resize; }
+.redact .redact-tools { justify-content: flex-start; }
+.home .redact-tools button[aria-pressed='true'] { background: #1f5fb8; border-color: #7eb0ff; }
+.redact-status { margin: 0; color: #e8eef7; font-weight: 600; }
+.redact-error { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid #ff8a8a; color: #ffd0d0; background: rgba(255, 90, 90, 0.08); }
+.home .redact button.primary { background: #2563c9; border-color: #2563c9; } /* white text at 5.6:1 (WCAG AA) */

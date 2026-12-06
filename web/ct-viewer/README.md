@@ -74,6 +74,27 @@ and soft-tissue HU presets, cut plane) and the CT slices, shows "3D bone model p
 polls the job every 5 s and adds the model and colour overlay in place when the job is done. If the job fails, the
 volume and slices stay available and the 3D model tab shows the error.
 
+### X-ray: covering printed names before upload (ANN-78)
+
+After a single X-ray (DICOM, PNG or JPEG) is chosen, the upload page shows "Cover any names or details printed on
+your X-ray." The user draws black boxes over the image (mouse or touch drag; or "Add a box", then arrow keys to
+move, Shift + arrow keys to resize, Delete to remove). The covering happens in the browser and only the covered
+image is uploaded (`src/upload/RedactStep.tsx`, pure functions in `src/lib/redact.ts`). Nothing is detected
+automatically; there is no OCR.
+
+- Upload stays disabled until the user draws a box or presses "Nothing to hide", unless a DICOM file has
+  Burned In Annotation (0028,0301) = NO. PNG and JPEG always count as unknown.
+- PNG / JPEG: re-encoded from the canvas as `xray.png` (EXIF and other metadata are dropped; 16-bit PNG becomes
+  8-bit).
+- DICOM (`dicom-parser` 1.8.21 locates Pixel Data): Explicit and Implicit VR Little Endian, 8 or 16 bits allocated,
+  MONOCHROME1 / MONOCHROME2 / RGB (interleaved or planar), all frames. Boxed samples are set to the value that
+  displays as black (0; the highest value for MONOCHROME1; the lowest for signed MONOCHROME2). The Icon Image
+  Sequence thumbnail and overlay planes (60xx,3000) are zeroed. No other byte changes; Burned In Annotation is
+  left as it was (a box is not proof that nothing else is printed). Sent as `xray.dcm`.
+- Compressed DICOM (any encapsulated transfer syntax) is refused: "This DICOM file is compressed; please export it
+  as PNG or uncompressed DICOM." Big Endian, Deflate, other photometric interpretations (YBR, palette) and other
+  bit depths are refused with a similar message.
+
 ### Volume-only results (MR)
 
 A final manifest with `kind: "volume_only"` (or no `combined` key) has no 3D model. The viewer opens it on the
