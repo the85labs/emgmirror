@@ -245,38 +245,9 @@ def write_volume_only_result(job: str, job_dir: Path, volume: Path) -> dict:
 
 
 def write_xray_result(job: str, job_dir: Path) -> dict:
-    """Write ``result/manifest.json`` for an X-ray job (``kind: "xray_2d"``). ``result/xray.png`` is already
-    written by the intake adapter. Everything here comes from the allowlisted intake record."""
-    info = json.loads((job_dir / "intake.json").read_text(encoding="utf-8"))
-    res = job_dir / "result"
-    image = info["display"]["file"]
-    if not (res / image).is_file():
-        raise ValueError("The X-ray display image is missing.")
-    xray = info["xray"]
-    spacing_source = next((k for k in ("PixelSpacing", "ImagerPixelSpacing") if xray.get(k)), None)
-    manifest = {
-        "version": 1,
-        "kind": XRAY_KIND,
-        "modality": info["modality"],
-        "image": image,
-        "dimensions": {"rows": xray["rows"], "columns": xray["columns"]},
-        "pixel_spacing_mm": xray[spacing_source] if spacing_source else None,
-        "pixel_spacing_source": spacing_source,
-        "pixel_spacing_note": "Row and column spacing of xray.png, for aspect ratio only; not a calibrated size.",
-        "xray": xray,
-        "reference_anatomy": {"patient_specific_3d": False, "note": XRAY_REFERENCE_NOTE},
-        "structures": [],
-        "volumes": {},
-        "warnings": list(info.get("warnings", [])),
-        "intake": info,
-        "processing": {
-            "segmentation": "skipped",
-            "meshing": "skipped",
-            "reason": "An X-ray is a single 2D image: it is shown as an image; no 3D model is built from it.",
-        },
-        "study": {"study_date": None, "series_description": "Uploaded X-ray", "study_hash": job[:12]},
-    }
-    tmp = res / "manifest.json.tmp"
-    tmp.write_text(json.dumps(manifest), encoding="utf-8")
-    tmp.replace(res / "manifest.json")
-    return manifest
+    """Write ``result/manifest.json`` for an X-ray job: the ANN-67 v2 manifest (``kind: "xray_reference"``,
+    :mod:`emgmirror.ctapp.xray_result`). ``result/xray.png`` is already written by the intake adapter; everything
+    in the manifest comes from the allowlisted intake record, the region vocabulary and the resolver."""
+    from emgmirror.ctapp import xray_result
+
+    return xray_result.write_manifest(job, job_dir)

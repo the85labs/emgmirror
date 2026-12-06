@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { retryJob, type JobStatus } from '../lib/manifest'
+import { ERROR_COPY } from '../xray/copy'
 import { COPY } from './copy'
 
 interface Props {
@@ -19,6 +20,9 @@ export default function JobFailed({ job, status, title, note, onRetried }: Props
   const [retryError, setRetryError] = useState<string | null>(null)
   const refused = status.error_class === 'input_refused'
   const canRetry = status.retryable !== false && !refused
+  // X-ray failures (ANN-67 E5, E8, E11): the AC copy for a known error_code replaces the server's text
+  const xrayCopy = status.error_code ? ERROR_COPY[status.error_code] : undefined
+  const message = xrayCopy ?? status.error
 
   async function retry() {
     setBusy(true)
@@ -33,9 +37,9 @@ export default function JobFailed({ job, status, title, note, onRetried }: Props
   }
 
   return (
-    <div className="job-failed" data-testid="job-failed" data-error-class={status.error_class ?? 'unknown'}>
+    <div className="job-failed" data-testid="job-failed" data-error-class={status.error_class ?? 'unknown'} data-error-code={status.error_code}>
       <p className="mp-title">{title ?? (refused ? COPY.jobRefusedTitle : COPY.jobFailedTitle)}</p>
-      {status.error && <p data-testid="job-error">{status.error}</p>}
+      {message && <p data-testid="job-error">{message}</p>}
       {status.action && (
         <p className="mp-step">
           {COPY.jobSuggested} {status.action}

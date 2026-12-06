@@ -16,6 +16,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     TOTALSEG_HOME_DIR=/opt/totalseg \
     CTAPP_WEB=/app/web \
     CTAPP_DATA=/tmp/ctapp \
+    CTAPP_HOST=0.0.0.0 \
     OMP_NUM_THREADS=8 \
     CTMESH_WORKERS=6
 # build-essential: the meshoptimizer Python bindings compile from source

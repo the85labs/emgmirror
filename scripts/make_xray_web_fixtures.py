@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from emgmirror.ctapp import xray_regions  # noqa: E402
 from emgmirror.ctapp.xray_catalogue import catalogue, highlight  # noqa: E402
 
 OUT = ROOT / "web" / "ct-viewer" / "tests" / "fixtures" / "xray"
@@ -96,6 +97,7 @@ def fixtures() -> dict[str, dict]:
         "knee_ap.json": manifest([knee_ap]),
         "knee_ap_unconfirmed.json": manifest([knee_ap_unconfirmed]),
         "knee_lat_side_conflict.json": manifest([knee_lat_conflict]),
+        **x4_fixtures(),
         **x5_fixtures(),
     }
 
@@ -137,15 +139,113 @@ def x5_fixtures() -> dict[str, dict]:
     }
 
 
+def x4_fixtures() -> dict[str, dict]:
+    """X4 (confirm form) fixtures: unconfirmed single images whose ``prefill`` is the real ANN-66 resolver output
+    for synthetic tag sets (no patient data), so the form is tested against what the server will send."""
+    photo = [{"code": "photo_distortion", "text": "Photos of X-ray films can be distorted."}]
+
+    def unconfirmed(meta: dict, **kw) -> dict:
+        return manifest([image(prefill=xray_regions.resolve(meta), **kw)])
+
+    png = unconfirmed({}, source_format="PNG", warnings=photo)
+    png["modality"] = "XR"
+    return {
+        # E1: PNG with no metadata; DICOM with the ambiguous BodyPartExamined EXTREMITY
+        "x4_e1_png.json": png,
+        "x4_e1_extremity.json": unconfirmed({"BodyPartExamined": "EXTREMITY", "ViewPosition": "AP"}),
+        # E2: regions not in the MVP
+        "x4_e2_skull.json": unconfirmed({"BodyPartExamined": "SKULL", "ViewPosition": "PA"}),
+        "x4_e2_abdomen.json": unconfirmed({"BodyPartExamined": "ABDOMEN", "ViewPosition": "AP"}),
+        # E3 / A4: a sided region with no laterality, and with laterality U
+        "x4_e3_knee_no_side.json": unconfirmed({"BodyPartExamined": "KNEE", "ViewPosition": "AP"}),
+        "x4_e3_knee_u.json": unconfirmed({"BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "U"}),
+        # A3: only a free-text description; the resolver suggests ids and resolves nothing
+        "x4_a3_suggestion.json": unconfirmed({"SeriesDescription": "KNEE LAT RT"}),
+        # A2: a midline region from the file (Side hidden)
+        "x4_a2_lumbar.json": unconfirmed({"BodyPartExamined": "LSPINE", "ViewPosition": "LAT"}),
+    }
+
+
 def render(doc) -> str:
     return json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
+
+
+# ------------------------------------------------------------------ X3b / X6 fixtures (swe-3): the REAL server writer
+FIXED_AT = "2026-12-04T09:00:00Z"
+X6_JOB = "abcdef012345" + "0" * 12
+
+
+def intake_record(*, source_format="DICOM", modality="DX", body_part="KNEE", view="AP", image_lat="L", lat=None,
+                  orientation=("L", "F"), warnings=(), hint=None, rows=1024, columns=832) -> dict:
+    """A synthetic ANN-65 intake record (vocabulary terms and codes only), as intake.json would hold it."""
+    return {
+        "kind": "xray_2d", "source_format": source_format, "modality": modality, "warnings": list(warnings),
+        "display": {"file": "xray.png"},
+        "xray": {"modality": modality, "BodyPartExamined": body_part, "ViewPosition": view, "ImageLaterality": image_lat,
+                 "Laterality": lat, "unrecognised": {}, "description_hint": hint,
+                 "PixelSpacing": None, "ImagerPixelSpacing": [0.15, 0.15] if source_format == "DICOM" else None,
+                 "PatientOrientation": list(orientation) if orientation else None, "rows": rows, "columns": columns},
+    }
+
+
+def real_manifest(info: dict, confirm: dict | None = None) -> dict:
+    """``xray_result.build_manifest`` for the record and, if given, one ``xray_result.confirm`` call, run in a
+    temporary job folder exactly as the server does. The confirm time is pinned so the fixture is stable."""
+    import tempfile
+
+    from emgmirror.ctapp import xray_result
+
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "result").mkdir()
+        (d / "result" / "xray.png").write_bytes(b"")
+        (d / "intake.json").write_text(json.dumps(info), encoding="utf-8")
+        xray_result.write_manifest(X6_JOB, d)
+        if confirm is not None:
+            xray_result.confirm(d, 0, confirm, status={"state": "done"})
+        doc = json.loads((d / "result" / "manifest.json").read_text(encoding="utf-8"))
+    for img in doc["images"]:
+        if img["confirmed"]:
+            img["confirmed"]["at"] = FIXED_AT
+    return doc
+
+
+def x6_fixtures() -> dict[str, dict]:
+    from emgmirror.ctapp import intake
+
+    burned, raw, frames = intake.XRAY_BURNED_IN_WARNING, intake.XRAY_FOR_PROCESSING_WARNING, intake.XRAY_MULTIFRAME_WARNING
+    knee_l = {"region": "knee", "view": "AP", "side": "L"}
+    return {
+        # E6: a 3-frame DX, frame 1 shown (warning code multiframe_first_only); confirmed so the view is open
+        "x6_e6_multiframe.json": real_manifest(intake_record(warnings=[frames, burned]), knee_l),
+        # E7: FOR PROCESSING raw detector image
+        "x6_e7_for_processing.json": real_manifest(intake_record(warnings=[raw, burned]), knee_l),
+        # E10: BurnedInAnnotation missing -> burned_in warning (knee_ap.json is the YES case)
+        "x6_e10_tag_missing.json": real_manifest(intake_record(warnings=[burned]), knee_l),
+        # E9: a phone photo (JPEG): photo_distortion + burned_in, no tags, confirmed by the user
+        "x6_e9_photo.json": real_manifest(
+            intake_record(source_format="JPEG", modality="XR", body_part=None, view=None, image_lat=None,
+                          orientation=None, warnings=[burned], rows=900, columns=700), knee_l),
+        # D4: region chosen by the user (no BodyPartExamined) -> About says "Region chosen by: you"
+        "x6_d4_user_region.json": real_manifest(intake_record(body_part=None, warnings=[]),
+                                                {"region": "ankle", "view": "AP", "side": "R"}),
+        # D4 / B4: the user overrode the file's side (L -> R); About records the change
+        "x6_d4_side_override.json": real_manifest(intake_record(warnings=[]),
+                                                  {"region": "knee", "view": "AP", "side": "R"}),
+        # F1: elbow, confirmed -> partial highlight + elbow_partial warning
+        "x6_f1_elbow.json": real_manifest(intake_record(body_part="ELBOW", image_lat="R", warnings=[]),
+                                          {"region": "elbow", "view": "AP", "side": "R"}),
+        # C2: lateral without PatientOrientation -> orientation_not_verified
+        "x6_c2_lateral_no_orientation.json": real_manifest(
+            intake_record(view="LAT", orientation=None, warnings=[]), {"region": "knee", "view": "LAT", "side": "L"}),
+    }
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="exit 1 if a committed fixture differs")
     args = ap.parse_args()
-    files = {"regions_catalogue.json": catalogue(), **fixtures()}
+    files = {"regions_catalogue.json": catalogue(), **fixtures(), **x6_fixtures()}
     stale = []
     OUT.mkdir(parents=True, exist_ok=True)
     for name, doc in files.items():
