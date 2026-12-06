@@ -2,8 +2,14 @@ import { useId, useMemo, useState, type FormEvent } from 'react'
 import { join } from '../lib/manifest'
 import { confirmImage, type Side, type View, type XrayImage, type XrayReferenceManifest } from './contract'
 import { sideName, WARNING_COPY, XRAY_COPY } from './copy'
-import { CONFIRM_COPY, SIDE_ORDER, VIEW_NAMES, VIEW_ORDER } from './confirmCopy'
+import { CONFIRM_COPY, VIEW_NAMES } from './confirmCopy'
 import './confirm.css'
+
+const VIEW_ORDER: View[] = ['AP', 'PA', 'LAT', 'OBL', 'OTHER']
+const SIDE_ORDER: Side[] = ['L', 'R', 'B']
+
+/** Fill `{name}` placeholders in a copy string. */
+const fill = (template: string, vars: Record<string, string>) => template.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? '')
 
 /**
  * ANN-67 X4 (OWNER: X4). Body area / View / Side form for `images[0]` (ACs A1–A6, E1–E4, E10 notes).
@@ -104,13 +110,15 @@ export default function ConfirmForm(props: {
 
         <form className="xcf-fields" onSubmit={(e) => void submit(e)} noValidate>
           {notes.length > 0 && (
-            <ul className="xcf-notes" role="note" aria-label={CONFIRM_COPY.notesLabel} data-testid="xray-confirm-notes">
-              {notes.map((w) => (
-                <li key={w.code} data-code={w.code}>
-                  {WARNING_COPY[w.code] ?? w.text}
-                </li>
-              ))}
-            </ul>
+            <div className="xcf-notes" role="note" aria-label={CONFIRM_COPY.notesLabel} data-testid="xray-confirm-notes">
+              <ul>
+                {notes.map((w) => (
+                  <li key={w.code} data-code={w.code}>
+                    {WARNING_COPY[w.code] ?? w.text}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           <div className="xcf-field">
@@ -144,7 +152,8 @@ export default function ConfirmForm(props: {
                   {XRAY_COPY.e2OutOfMvp}
                 </p>
               ) : (
-                pre.region === null && (
+                pre.region === null &&
+                region === '' && (
                   <p className="xcf-msg" data-testid="xray-e1">
                     {XRAY_COPY.e1UnknownRegion}
                   </p>
@@ -152,7 +161,7 @@ export default function ConfirmForm(props: {
               )}
               {suggestionParts.length > 0 && (
                 <p className="xcf-suggestion" data-testid="xray-suggestion">
-                  {CONFIRM_COPY.suggestion(suggestionParts.join(', '))}{' '}
+                  {fill(CONFIRM_COPY.suggestion, { parts: suggestionParts.join(', ') })}{' '}
                   <button type="button" className="link" onClick={applySuggestion}>
                     {CONFIRM_COPY.useSuggestion}
                   </button>
@@ -187,7 +196,7 @@ export default function ConfirmForm(props: {
           </div>
 
           {sided && (
-            <fieldset className="xcf-field xcf-side" data-testid="confirm-side" aria-required="true" aria-describedby={ids.sideHint}>
+            <fieldset className="xcf-field xcf-side" role="radiogroup" data-testid="confirm-side" aria-required="true" aria-describedby={ids.sideHint}>
               <legend>
                 {CONFIRM_COPY.side}
                 {side !== '' && fromFile('side', side) && <FromFile testId="from-file-side" />}
@@ -203,7 +212,7 @@ export default function ConfirmForm(props: {
               <div id={ids.sideHint} aria-live="polite">
                 {tagConflict && (
                   <p className="xcf-msg" data-testid="xray-e4-tags">
-                    {CONFIRM_COPY.tagsDisagree(sideName(tagConflict.ImageLaterality), sideName(tagConflict.Laterality))}
+                    {fill(CONFIRM_COPY.tagsDisagree, { a: sideName(tagConflict.ImageLaterality), b: sideName(tagConflict.Laterality) })}
                   </p>
                 )}
                 {side === '' ? (

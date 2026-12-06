@@ -152,6 +152,44 @@ def test_over_the_pixel_cap_is_refused_before_decoding(jobs):
     assert 8000 * 6400 > intake.XRAY_MAX_PIXELS
 
 
+# ------------------------------------------------------------------ formats that are not JPEG / PNG / DICOM
+def _heic_bytes() -> bytes:
+    """The start of a HEIC file: an ISO-BMFF `ftyp` box with the `heic` brand, then filler (no decoder is installed)."""
+    return b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + bytes(range(256)) * 8
+
+
+def _pil_bytes(fmt: str) -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    synth_img = Image.fromarray((np.arange(64 * 48, dtype=np.uint16) % 251).astype(np.uint8).reshape(64, 48))
+    synth_img.save(buf, format=fmt)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("fmt, suffix", [
+    ("HEIC", ".jpg"), ("HEIC", ".png"),  # an iPhone photo renamed
+    ("WEBP", ".jpg"), ("WEBP", ".png"),
+    ("GIF", ".jpg"), ("GIF", ".png"),
+    ("BMP", ".jpg"), ("BMP", ".png"),
+])
+def test_other_image_formats_renamed_are_refused_plainly(jobs, fmt, suffix):
+    """P4: a file whose name says JPEG / PNG but whose content is HEIC, WebP, GIF or BMP is refused with the plain
+    "couldn't read" message and the code `xray_unreadable`: an input refusal, never a server error."""
+    data = _heic_bytes() if fmt == "HEIC" else _pil_bytes(fmt)
+    d = jobs / ("cd" * 12)
+    d.mkdir()
+    (d / f"upload{suffix}").write_bytes(data)
+    server._status(d, state="queued", step="received", modality_hint=None, created=0, size=len(data))
+    server._process("cd" * 12)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and st["error_class"] == "input_refused"
+    assert st["error_code"] == "xray_unreadable" and st["retryable"] is False
+    assert st["error"].startswith("We couldn't read the image in this file.")
+    assert not (d / "result" / "manifest.json").exists() and not list(d.glob("upload.*"))  # nothing kept
+    assert fmt.lower() not in st["error"].lower()  # the message does not echo anything from the file
+
+
 # ------------------------------------------------------------------ generator
 def test_photo_generator_is_deterministic_and_validates(tmp_path):
     args = ["photo", "--scene", "glare", "--tilt", "6", "--crop", "10", "--exif-orientation", "6", "--size", "400x500"]

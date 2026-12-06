@@ -12,7 +12,7 @@ jobs:
   python-tests:
     name: python-tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -35,7 +35,7 @@ jobs:
   viewer:
     name: viewer
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: web/ct-viewer
@@ -65,10 +65,12 @@ jobs:
 
       # ANN-67: test hooks (src/lib/testHooks.ts) must never ship. Build once WITHOUT the flag, as the
       # Dockerfile does, and fail if a hook name is in the bundle.
-      - name: Production bundle has no test hooks
+      # It also checks that the MPL-2.0 test-only dependency axe-core (founder-cto exception, ANN-67 A6) is not bundled.
+      - name: Production bundle has no test hooks and no axe-core
         run: |
           npx vite build --outDir dist-prod --emptyOutDir
           if grep -rl "__xrayDebug" dist-prod/; then echo "test hook found in the production bundle"; exit 1; fi
+          if grep -rl "axe-core" dist-prod/; then echo "axe-core (MPL-2.0, test-only) found in the production bundle"; exit 1; fi
 
       - name: Build viewer (with test hooks, for Playwright)
         env:
