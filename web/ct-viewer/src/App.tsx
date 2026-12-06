@@ -10,6 +10,7 @@ import type { ObliqueState } from './slices/ObliqueView'
 import type { VolumeClip } from './volume/VolumeView'
 import StructureList from './ui/StructureList'
 import Downloads from './ui/Downloads'
+import VersionTag from './ui/VersionTag'
 import { FileLinks, StructureFacts } from './ui/Facts'
 import { COPY } from './ui/copy'
 import { defaultOpacity } from './lib/appearance'
@@ -1150,6 +1151,7 @@ export default function App() {
           {manifest?.source?.dataset ? COPY.sourceLine(manifest.source.dataset, manifest.source.subject ?? '') : null}
           {loadInfo && <span className="perf"> {COPY.loadedIn(loadInfo.ms, loadInfo.triangles)}</span>}
         </p>
+        <VersionTag />
       </footer>
 
       {showDownloads && modelOk && (

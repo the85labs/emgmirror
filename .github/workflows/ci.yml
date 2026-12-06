@@ -29,14 +29,14 @@ jobs:
 
       - name: Run Python tests
         run: >-
-          python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py
-          tests/test_ct_validate.py tests/test_ctapp_modality.py
-          tests/test_ctapp_preview.py tests/test_ctapp_intake_large.py
-          tests/test_ctapp_series.py tests/test_make_synthetic_dicom.py
-          tests/test_ctapp_xray_regions.py tests/test_ctapp_xray.py
-          tests/test_ctapp_draft.py tests/test_ctapp_failures.py
-          tests/test_ctapp_hu_check.py tests/test_pipeline_benchmark.py
-          tests/test_test_data_registry.py -q
+          python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py tests/test_ct_validate.py
+          tests/test_ctapp_modality.py tests/test_ctapp_preview.py
+          tests/test_ctapp_intake_large.py tests/test_ctapp_series.py
+          tests/test_make_synthetic_dicom.py tests/test_ctapp_xray_regions.py
+          tests/test_ctapp_xray.py tests/test_ctapp_draft.py
+          tests/test_ctapp_failures.py tests/test_ctapp_hu_check.py
+          tests/test_pipeline_benchmark.py tests/test_test_data_registry.py
+          tests/test_ctapp_version.py -q
 
   viewer:
     name: viewer
