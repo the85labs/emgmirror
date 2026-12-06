@@ -252,7 +252,19 @@ def write_xray_result(job: str, job_dir: Path) -> dict:
     image = info["display"]["file"]
     if not (res / image).is_file():
         raise ValueError("The X-ray display image is missing.")
-    xray = info["xray"]
+    from emgmirror.ctapp import xray_regions
+
+    # ANN-67 contract for the viewer: the resolver's pre-fill, notice codes, the display image and whether the
+    # input was a photo (PNG / JPEG). Records written before ANN-67 are resolved from their allowlisted tags.
+    xray = {
+        **info["xray"],
+        "resolved": info.get("resolved") or xray_regions.resolve(info["xray"]),
+        "notices": list(info.get("notices", [])),
+        "image": {"file": image, "width": info["xray"]["columns"], "height": info["xray"]["rows"]},
+        "is_photo": bool(info.get("is_photo", info.get("source_format") in ("PNG", "JPEG"))),
+    }
+    if info.get("xray_confirmed"):
+        xray["confirmed"] = info["xray_confirmed"]
     spacing_source = next((k for k in ("PixelSpacing", "ImagerPixelSpacing") if xray.get(k)), None)
     manifest = {
         "version": 1,

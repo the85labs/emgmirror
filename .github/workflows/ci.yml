@@ -34,8 +34,13 @@ jobs:
           tests/test_ctapp_preview.py tests/test_ctapp_intake_large.py
           tests/test_ctapp_series.py tests/test_make_synthetic_dicom.py
           tests/test_ctapp_xray_regions.py tests/test_ctapp_xray.py
+          tests/test_ctapp_xray_edge.py tests/test_lint_xray_copy.py
           tests/test_ctapp_draft.py tests/test_ctapp_failures.py
           tests/test_ctapp_hu_check.py tests/test_pipeline_benchmark.py -q
+
+      # ANN-67 D5: X-ray-mode copy must not use diagnostic or measurement words (rules in the script)
+      - name: X-ray copy lint
+        run: python scripts/lint_xray_copy.py
 
   viewer:
     name: viewer

@@ -28,7 +28,9 @@ VOLUME_SUFFIXES = (".nii.gz", ".nii", ".nrrd", ".nhdr", ".mha", ".mhd", ".hdr")
 DIRECT_SUFFIXES = (".nii.gz", ".nii", ".nrrd", ".mha")
 # Single 2D X-ray uploads (ANN-65): one DICOM file, PNG or JPEG. A ZIP holding one 2D image is also accepted.
 XRAY_SUFFIXES = (".dcm", ".png", ".jpg", ".jpeg")
-UPLOAD_SUFFIXES = (*DIRECT_SUFFIXES, ".nhdr", ".mhd", ".hdr", ".zip", *XRAY_SUFFIXES)
+# iPhone photos (ANN-67 P4): accepted by name so the job can refuse them with a plain message (no HEIC decoder).
+HEIC_SUFFIXES = (".heic", ".heif")
+UPLOAD_SUFFIXES = (*DIRECT_SUFFIXES, ".nhdr", ".mhd", ".hdr", ".zip", *XRAY_SUFFIXES, *HEIC_SUFFIXES)
 # Intake memory, measured (ANN-25): peak resident growth of normalize_upload on synthetic int16 studies of
 # 512x512x120 and 512x512x400 voxels, linear in the voxel count:
 #   DICOM ZIP          ~2.2-2.4 bytes/voxel: slices are decoded one at a time straight into the int16
@@ -354,6 +356,9 @@ def _explain_no_series(message: str, series: list) -> str:
 
     if message == XRAY_MESSAGE or not series:
         return message
+    # ANN-67 E5: a single CT / MR slice (one frame of a volume) looks like an X-ray upload but is not one
+    if sum(int(s.n_slices) for s in series) == 1 and (series[0].modality or "").strip().upper() in ("CT", "MR"):
+        return XRAY_VOLUME_SLICE
     found = []
     for s in series[:8]:
         what = f"series {s.number} ({s.modality or 'unknown modality'}, {s.n_slices} slices"
@@ -434,6 +439,8 @@ def list_candidates(upload: Path, job_dir: Path, max_expanded_bytes: int) -> dic
     suffix = upload_suffix(upload.name)
     if suffix is None:
         raise ValueError("Unsupported upload format. Provide a CT series ZIP or a supported 3D medical image volume.")
+    if suffix in HEIC_SUFFIXES:
+        raise ValueError(XRAY_HEIC)
     if suffix in XRAY_SUFFIXES:
         return _xray_listing(1)
     if suffix != ".zip":
@@ -445,6 +452,9 @@ def list_candidates(upload: Path, job_dir: Path, max_expanded_bytes: int) -> dic
     extracted, root = prepare_package(upload, job_dir, max_expanded_bytes)
     xray_images = _xray_images(extracted)
     if xray_images is not None:
+        _prune_xray_package(job_dir, root, extracted, xray_images)
+        if any(kind == "heic" for _, kind in xray_images) and len(xray_images) == 1:
+            return _xray_listing(1, error=XRAY_HEIC)
         return _xray_listing(len(xray_images))
     key = str(root.resolve())
     try:
@@ -686,9 +696,25 @@ XRAY_TAG_ALLOWLIST = (
     "Laterality", "PixelSpacing", "ImagerPixelSpacing", "PhotometricInterpretation", "PresentationLUTShape",
     "RescaleSlope", "RescaleIntercept", "ModalityLUTSequence", "VOILUTSequence", "VOILUTFunction", "WindowCenter",
     "WindowWidth", "Rows", "Columns", "BitsAllocated", "BitsStored", "HighBit", "PixelRepresentation",
-    "SamplesPerPixel", "NumberOfFrames", "BurnedInAnnotation",
+    "SamplesPerPixel", "NumberOfFrames", "BurnedInAnnotation", "PatientOrientation", "AnatomicRegionSequence",
+    "PlanarConfiguration",
 )
-XRAY_UNREADABLE = "We couldn't read the image in this file. Upload a single X-ray as a DICOM file, PNG or JPEG."
+# Free text read in memory only to *suggest* a region / view / side (xray_regions.resolve ``suggested``); the text
+# itself is never stored. Kept apart from the allowlist above, which lists what may reach intake.json.
+XRAY_SUGGESTION_TAGS = ("SeriesDescription", "ProtocolName")
+# Everything pydicom parses from an X-ray file: the allowlist, the suggestion text and the pixel data. Other
+# attributes (PatientName, PatientSex, PatientAge, PatientBirthDate, ...) are never parsed (ANN-67 F2/F3).
+_XRAY_PARSED_TAGS = (*XRAY_TAG_ALLOWLIST, *XRAY_SUGGESTION_TAGS, "PixelData", "ExtendedOffsetTable",
+                     "ExtendedOffsetTableLengths")
+XRAY_UNREADABLE = "We couldn't read the image in this file."
+# ANN-67 edge-state copy (refusals). The viewer shows these as the job's error text.
+XRAY_VOLUME_SLICE = "This looks like a CT or MRI scan, not an X-ray."
+XRAY_MULTIPLE = "One X-ray at a time for now. Upload the next one after this."
+XRAY_NO_IMAGE = "We couldn't find an X-ray image in this file."
+XRAY_HEIC = ("iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it "
+             "again.")
+# ANN-67 notice codes (manifest ``xray.notices``), in display order. The viewer owns the copy for each code.
+XRAY_NOTICES = ("multiframe", "for_processing", "burned_in", "phone_photo", "orientation_missing", "side_conflict")
 XRAY_BURNED_IN_WARNING = "This image may have names or details printed on it."
 XRAY_FOR_PROCESSING_WARNING = "This is a raw detector image and may look washed out."
 XRAY_MULTIFRAME_WARNING = "This file has several frames; showing the first."
@@ -699,6 +725,14 @@ _SOP_CR = "1.2.840.10008.5.1.4.1.1.1"
 _SOP_DX = {"1.2.840.10008.5.1.4.1.1.1.1", "1.2.840.10008.5.1.4.1.1.1.1.1"}
 _SOP_MAMMO = {"1.2.840.10008.5.1.4.1.1.1.2", "1.2.840.10008.5.1.4.1.1.1.2.1"}
 _SOP_INTRAORAL = {"1.2.840.10008.5.1.4.1.1.1.3", "1.2.840.10008.5.1.4.1.1.1.3.1"}
+# Non-image DICOM objects on hospital CDs (ANN-80): presentation states (...11.*), structured reports (...88.*),
+# encapsulated documents (...104.*), raw data (...66), and the media storage directory (DICOMDIR).
+_NON_IMAGE_SOP_PREFIXES = ("1.2.840.10008.5.1.4.1.1.11.", "1.2.840.10008.5.1.4.1.1.88.",
+                           "1.2.840.10008.5.1.4.1.1.104.", "1.2.840.10008.5.1.4.1.1.66", "1.2.840.10008.1.3.10")
+_NON_IMAGE_MODALITIES = {"PR", "SR", "KO", "DOC", "REG", "RAW", "PLAN", "AU", "ECG"}
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"}
+_ORIENTATION = re.compile(r"[LRAPHF]{1,3}")
+_CODE_VALUE = re.compile(r"[A-Za-z0-9.\-]{1,16}")
 _XRAY_FAMILY_MODALITIES = {"CR", "DX", "MG", "IO"}
 _CS = re.compile(r"[A-Z0-9_ ]{1,16}")
 
@@ -716,6 +750,8 @@ def _file_kind(path: Path) -> str | None:
         return "jpeg"
     if head[128:132] == b"DICM":
         return "dicom"
+    if head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
+        return "heic"
     return None
 
 
@@ -753,7 +789,13 @@ def _dicom_header(path: Path):
             ok = "Rows" in ds and "Columns" in ds and ds.get("Rows") is not None
     except Exception:  # noqa: BLE001 - an unreadable header is simply not an image
         return None
-    return ds if ok else None  # skips DICOMDIR and non-image objects
+    if not ok:
+        return None  # skips DICOMDIR and objects without pixels
+    sop = str(ds.get("SOPClassUID", "") or "")
+    modality = str(ds.get("Modality", "") or "").strip().upper()
+    if sop.startswith(_NON_IMAGE_SOP_PREFIXES) or modality in _NON_IMAGE_MODALITIES:
+        return None  # presentation state, report or other non-image object (ANN-80)
+    return ds
 
 
 def _xray_family(ds) -> bool:
@@ -768,10 +810,16 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
     A package is X-ray-only when it holds no 3D volume file and every DICOM image in it is a radiograph
     (CR / DX, or mammography / intra-oral, which the handler then refuses with a plain message). PNG and
     JPEG files count as images. A CT or MR file anywhere makes it a CT/MR package (the existing adapters).
+
+    Hospital CD exports (ANN-80): everything else is ignored and never opened beyond its first bytes: text,
+    HTML, executables, nested archives, DICOMDIR, presentation states and reports. When the package holds a
+    DICOM radiograph, PNG / JPEG files are ignored too: on a CD they are viewer icons and thumbnails, not the
+    X-ray. HEIC photos count as images (kind ``"heic"``) so the handler can refuse them plainly.
     """
     if not paths or _volume_candidates(paths):
         return None
-    images: List[Tuple[Path, str]] = []
+    dicoms: List[Tuple[Path, str]] = []
+    bitmaps: List[Tuple[Path, str]] = []
     for path in sorted(paths):
         kind = _file_kind(path)
         if kind is None:
@@ -782,20 +830,41 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
                 continue
             if not _xray_family(ds):
                 return None
-        images.append((path, kind))
-    return images or None
+            dicoms.append((path, kind))
+        else:
+            bitmaps.append((path, kind))
+    return (dicoms or bitmaps) or None
 
 
-def _xray_listing(count: int) -> dict:
+def _prune_xray_package(job_dir: Path, root: Path, extracted: List[Path], images: List[Tuple[Path, str]]) -> None:
+    """Delete every extracted file of an X-ray package that is not one of its images (ANN-80 Z4).
+
+    Ignored files are never executed or unpacked further; this also keeps them out of the job folder. The
+    package index is rewritten so a later call reuses the pruned extraction instead of extracting them again.
+    """
+    keep = {p.resolve() for p, _ in images}
+    for path in extracted:
+        if path.resolve() not in keep:
+            path.unlink(missing_ok=True)
+    for folder in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # removes empty folders only
+    (job_dir / PACKAGE_INDEX).write_text(
+        json.dumps([p.relative_to(root).as_posix() for p, _ in images]), encoding="utf-8")
+
+
+def _xray_listing(count: int, error: str | None = None) -> dict:
     """Series-picker listing for an X-ray upload: nothing to choose (one image), no file names."""
-    error = None if count == 1 else _xray_count_message(count)
+    error = error or (None if count == 1 else _xray_count_message(count))
+    count = count if error is None else 0
     return {"version": 1, "kind": "xray", "selectable": False, "default": None, "default_reason": None,
             "error": error, "candidates": [{"id": None, "name": "X-ray image", "usable": count == 1,
                                             "default": count == 1, "problems": [error] if error else []}]}
 
 
 def _xray_count_message(count: int) -> str:
-    return (f"This ZIP holds {count} X-ray images. Upload one X-ray at a time, as a single DICOM file, PNG or JPEG.")
+    """ANN-67 E11 / ANN-80 Z2-Z3: a package must hold exactly one image once non-image files are ignored."""
+    return XRAY_NO_IMAGE if count == 0 else XRAY_MULTIPLE
 
 
 def _code_string(value) -> str | None:
@@ -899,8 +968,8 @@ def _decode_dicom(path: Path) -> dict:
     import pydicom
     from pydicom.pixels import apply_modality_lut
 
-    try:
-        ds = pydicom.dcmread(path, force=False)
+    try:  # only the allowlist, the suggestion text and the pixels are parsed (ANN-67 F2/F3)
+        ds = pydicom.dcmread(path, force=False, specific_tags=list(_XRAY_PARSED_TAGS))
     except Exception:  # noqa: BLE001 - never echo parser text (it can quote header values)
         raise ValueError(XRAY_UNREADABLE) from None
     sop = str(ds.get("SOPClassUID", "") or "")
@@ -911,9 +980,8 @@ def _decode_dicom(path: Path) -> dict:
         raise ValueError("Mammograms are not supported. Upload an X-ray of a bone or joint.")
     if sop in _SOP_INTRAORAL or modality == "IO":
         raise ValueError("Dental (intra-oral) X-rays are not supported. Upload an X-ray of a bone or joint.")
-    if modality in ("CT", "MR"):
-        raise ValueError("This DICOM file is a single CT or MRI slice, not an X-ray. Upload the whole series as a "
-                         "folder or ZIP.")
+    if modality in ("CT", "MR"):  # ANN-67 E5: one slice of a volume
+        raise ValueError(XRAY_VOLUME_SLICE)
     modality_source = "DICOM Modality tag"
     if modality not in ("CR", "DX"):
         if sop == _SOP_CR:
@@ -933,9 +1001,8 @@ def _decode_dicom(path: Path) -> dict:
     frames = int(_first_number(ds.get("NumberOfFrames")) or 1)
     try:
         arr = ds.pixel_array  # pydicom 3 returns RGB for YBR colour data
-    except Exception:  # noqa: BLE001
-        raise ValueError("We couldn't read the image in this file: its compression is not supported on this "
-                         "server. Export the X-ray uncompressed, or as PNG.") from None
+    except Exception:  # noqa: BLE001 - unsupported transfer syntax or damaged pixel data (ANN-67 E8)
+        raise ValueError(XRAY_UNREADABLE) from None
     if frames > 1:
         arr = arr[0]
         warnings.append(XRAY_MULTIFRAME_WARNING)
@@ -973,6 +1040,15 @@ def _decode_dicom(path: Path) -> dict:
         "Laterality": laterality if laterality in ("R", "L") else None,
         "PixelSpacing": _spacing(ds, "PixelSpacing"),
         "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing"),
+        "PatientOrientation": _patient_orientation(ds.get("PatientOrientation")),
+    }
+    # Input of xray_regions.resolve: the sanitised tags above, region codes, and free text that only feeds the
+    # resolver's ``suggested`` ids. Held in memory; never written (see _handler_xray).
+    resolve_input = {
+        "BodyPartExamined": xray["BodyPartExamined"], "ViewPosition": xray["ViewPosition"],
+        "ImageLaterality": xray["ImageLaterality"], "Laterality": xray["Laterality"],
+        "AnatomicRegionSequence": _region_codes(ds.get("AnatomicRegionSequence")),
+        **{k: str(ds.get(k)) for k in XRAY_SUGGESTION_TAGS if isinstance(ds.get(k), str)},
     }
     display = {
         "photometric_interpretation": photometric,
@@ -985,7 +1061,28 @@ def _decode_dicom(path: Path) -> dict:
     sop_name = {_SOP_CR: "CR", "1.2.840.10008.5.1.4.1.1.1.1": "DX for presentation",
                 "1.2.840.10008.5.1.4.1.1.1.1.1": "DX for processing", "1.2.840.10008.5.1.4.1.1.7": "Secondary Capture"}
     return {"unit": unit, "xray": xray, "display": display, "warnings": warnings, "source_format": "DICOM",
-            "modality_source": modality_source, "sop_class": sop_name.get(sop, "other"), "frames": frames}
+            "modality_source": modality_source, "sop_class": sop_name.get(sop, "other"), "frames": frames,
+            "resolve_input": resolve_input, "is_photo": False}
+
+
+def _patient_orientation(value) -> List[str] | None:
+    """PatientOrientation (0020,0020) as two direction codes (e.g. ``["A", "F"]``); ``None`` when absent/invalid."""
+    if value is None or isinstance(value, (bytes, bytearray)):
+        return None
+    parts = [str(v).strip().upper() for v in ([value] if isinstance(value, str) else value)]
+    if len(parts) == 1 and "\\" in parts[0]:
+        parts = parts[0].split("\\")
+    return parts if len(parts) == 2 and all(_ORIENTATION.fullmatch(p) for p in parts) else None
+
+
+def _region_codes(sequence) -> List[dict]:
+    """AnatomicRegionSequence code values (code-like strings only; meanings and free text are dropped)."""
+    out = []
+    for item in sequence or []:
+        code = str(getattr(item, "CodeValue", "") or "").strip()
+        if _CODE_VALUE.fullmatch(code):
+            out.append({"CodeValue": code})
+    return out
 
 
 def _xray_from_bitmap(path: Path, kind: str) -> dict:
@@ -1026,10 +1123,10 @@ def _xray_from_bitmap(path: Path, kind: str) -> dict:
     display = {"photometric_interpretation": None, "presentation_lut_shape": None, "presentation_intent": None,
                "window": window, "inverted": False, "inversion": "not inverted (PNG/JPEG are shown as stored)"}
     xray = {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None, "ImageLaterality": None,
-            "Laterality": None, "PixelSpacing": None, "ImagerPixelSpacing": None}
+            "Laterality": None, "PixelSpacing": None, "ImagerPixelSpacing": None, "PatientOrientation": None}
     return {"unit": unit, "xray": xray, "display": display, "warnings": [XRAY_BURNED_IN_WARNING],
             "source_format": kind.upper(), "modality_source": "PNG/JPEG image (no modality recorded; shown as XR)",
-            "sop_class": None, "frames": 1}
+            "sop_class": None, "frames": 1, "resolve_input": {}, "is_photo": True}
 
 
 def _write_display_png(unit, destination: Path) -> dict:
@@ -1055,7 +1152,7 @@ def _write_display_png(unit, destination: Path) -> dict:
 
 def _matcher_xray(upload: Path, extracted: List[Path], package_root: Path) -> bool:
     suffix = upload_suffix(upload.name)
-    if suffix in XRAY_SUFFIXES:
+    if suffix in XRAY_SUFFIXES or suffix in HEIC_SUFFIXES:
         return True
     return suffix == ".zip" and _xray_images(extracted) is not None
 
@@ -1073,18 +1170,29 @@ def _handler_xray(
     """Prepare one radiograph for display: ``result/xray.png`` and an allowlisted record (no NIfTI is written)."""
     if selection is not None:
         raise ValueError("A series choice does not apply to an X-ray upload.")
+    from emgmirror.ctapp import xray_regions
+
     package = None
     if upload_suffix(upload.name) == ".zip":
         images = _xray_images(extracted) or []
-        if len(images) != 1:
+        _prune_xray_package(job_dir, package_root, extracted, images)  # ANN-80 Z4: ignored files are not kept
+        if len(images) != 1:  # ANN-67 E11 / ANN-80 Z2: refused before any image is decoded
             raise ValueError(_xray_count_message(len(images)))
         source, kind = images[0]
         package = "ZIP"
     else:
         source, kind = upload, _file_kind(upload)
         if kind is None:
-            raise ValueError(XRAY_UNREADABLE)
-    decoded = _xray_from_dicom(source) if kind == "dicom" else _xray_from_bitmap(source, kind)
+            raise ValueError(XRAY_HEIC if upload_suffix(upload.name) in HEIC_SUFFIXES else XRAY_UNREADABLE)
+    if kind == "heic":
+        raise ValueError(XRAY_HEIC)
+    try:
+        decoded = _xray_from_dicom(source) if kind == "dicom" else _xray_from_bitmap(source, kind)
+    except (ValueError, MemoryError):
+        raise
+    except Exception:  # noqa: BLE001 - ANN-67 E8: any decoder failure is a plain refusal, never a server error
+        raise ValueError(XRAY_UNREADABLE) from None
+    resolved = xray_regions.resolve(decoded.pop("resolve_input"))
     size = _write_display_png(decoded["unit"], job_dir / "result" / XRAY_DISPLAY_FILE)
     xray = decoded["xray"]
     for key in ("PixelSpacing", "ImagerPixelSpacing"):
@@ -1115,14 +1223,36 @@ def _handler_xray(
         "xray": xray,
         "display": display,
         "warnings": decoded["warnings"],
+        "is_photo": decoded["is_photo"],
+        "resolved": resolved,
+        "notices": _xray_notices(decoded, xray, resolved),
         "privacy": {
             "allowlist": "only the listed display and acquisition attributes are read from the file",
             "attributes_read": list(XRAY_TAG_ALLOWLIST) if kind == "dicom" else [],
+            "free_text": ("series description and protocol name are read in memory only to suggest a body area; "
+                          "the text is not stored") if kind == "dicom" else None,
             "image_metadata_stripped": True,
             "burned_in_text_removed": False,
         },
     }
     return info
+
+
+def _xray_notices(decoded: dict, xray: dict, resolved: dict) -> List[str]:
+    """ANN-67 notice codes (:data:`XRAY_NOTICES`) for the viewer; copy for each code lives in the viewer."""
+    warnings = decoded["warnings"]
+    found = {
+        "multiframe": XRAY_MULTIFRAME_WARNING in warnings,  # E6: frame 1 only
+        "for_processing": XRAY_FOR_PROCESSING_WARNING in warnings,  # E7: raw detector image, default window
+        "burned_in": XRAY_BURNED_IN_WARNING in warnings,  # E10: BurnedInAnnotation YES or missing
+        "phone_photo": decoded["is_photo"],  # E9: any PNG / JPEG may be a photo of a film or screen
+        "orientation_missing": xray.get("PatientOrientation") is None,  # C2 / P1: flip not verified
+        # E4: both laterality tags present and different (the resolver then leaves the side empty)
+        "side_conflict": bool(xray.get("ImageLaterality") and xray.get("Laterality")
+                              and xray["ImageLaterality"] != xray["Laterality"]
+                              and resolved["laterality"] != "none"),
+    }
+    return [code for code in XRAY_NOTICES if found[code]]
 
 
 # Register built‑in adapters. The X-ray adapter goes first: it matches only single X-ray files and ZIPs whose
@@ -1175,6 +1305,9 @@ def normalize_upload(
                                         selection=selection)
                 break
         else:
+            if suffix == ".zip" and hint in modality_mod.XRAY_MODALITIES:  # ANN-80 Z3/Z4: nothing kept
+                _prune_xray_package(job_dir, package_root, extracted, [])
+                raise ValueError(XRAY_NO_IMAGE)
             raise ValueError(_NOTHING_FOUND if suffix == ".zip" else
                              "No suitable intake adapter found for the uploaded data.")
     finally:
