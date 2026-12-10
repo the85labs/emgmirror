@@ -52,9 +52,6 @@ export function XrayLabelPanel(props: { manifest: XrayReferenceManifest; image: 
   const notes = noteTexts(props.manifest, props.image)
   return (
     <div className="xray-labels xray-label-panel" data-testid="xray-labels">
-      <h1 className="xray-sr-only" data-testid="xray-view-title">
-        {XRAY_COPY.viewTitle}
-      </h1>
       <p className="xray-subline" data-testid="xray-subline">
         {XRAY_COPY.subline}
       </p>

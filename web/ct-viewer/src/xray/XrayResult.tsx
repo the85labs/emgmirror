@@ -6,6 +6,8 @@ import type { XrayMode } from './SkeletonView'
 // three.js stays out of the entry bundle: the skeleton view is its own chunk
 const SkeletonView = lazy(() => import('./SkeletonView'))
 import { XrayBadge, XrayLabelPanel } from './XrayLabels'
+import { XRAY_COPY } from './copy'
+import './skeleton.css' // also loaded with the lazy chunk; here so the hidden h1 is styled from the first paint
 import SkeletonChange from './SkeletonChange'
 import AboutModel from './AboutModel'
 
@@ -57,6 +59,8 @@ function XrayReference({ base, manifest }: { base: string; manifest: XrayReferen
           <ConfirmForm job={job} manifest={manifest} image={image} onConfirmed={setImage} />
         ) : (
           <>
+            {/* a11y: the page needs one h1 (axe page-has-heading-one); visually hidden, the existing view name */}
+            <h1 className="xray-sr-only">{XRAY_COPY.referenceLabel}</h1>
             {/* Only the badge is overlaid on the 3D view (D1: top-left, every mode); it has its own slot, so it never
                 remounts when the 3D chunk finishes loading. */}
             <div className="xray-stage-wrap">

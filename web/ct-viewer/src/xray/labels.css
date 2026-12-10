@@ -5,19 +5,6 @@
   position: relative;
 }
 
-/* Visually hidden, still read by screen readers (the view's h1). */
-.xray-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 /* D1: a solid dark chip at the top-left of the 3D view. Fixed colours (not theme tokens) so the contrast is
    always >= 4.5:1 (white on #111 is about 18.9:1). No animation, no transition, no close control. */
 .xray-badge {
