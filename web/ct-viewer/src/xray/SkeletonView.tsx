@@ -43,6 +43,8 @@ export interface SkeletonDebug extends XrayDebug {
   /** bumps whenever a new camera framing is requested; a frame drawn after it has `frameSeq === focusSeq` */
   focusSeq: number
   frameSeq: number
+  /** the last frame was framed for the stage's current size (false while a resize is still being re-framed) */
+  framedForSize: boolean
   camera: CameraView
   region: string | null
   side: string | null
@@ -276,6 +278,7 @@ export default function SkeletonView(props: {
     ready: false,
     focusSeq: 0,
     frameSeq: 0,
+    framedForSize: false,
     camera: 'region',
     region: null,
     side: null,
@@ -334,7 +337,7 @@ export default function SkeletonView(props: {
     }
   })
 
-  const onFrame = useCallback((camera: THREE.PerspectiveCamera, size: { width: number; height: number }, appliedFocusSeq: number) => {
+  const onFrame = useCallback((camera: THREE.PerspectiveCamera, size: { width: number; height: number }, applied: { seq: number; w: number; h: number }) => {
     // C7: a slow stretch of continuous frames (under 10 fps, six in a row) switches to the cheap dimming pass
     const now = performance.now()
     const clk = frameClock.current
@@ -364,7 +367,9 @@ export default function SkeletonView(props: {
     }
     if (!TEST_HOOKS) return
     const d = dbg.current!
-    d.frameSeq = appliedFocusSeq // the framing this frame was really drawn with
+    // the framing this frame was really drawn with, and whether it was framed for this frame's viewport size
+    d.frameSeq = applied.seq
+    d.framedForSize = applied.w === size.width && applied.h === size.height
     if (mode === 'xray_only') return
     // D1: the on-screen rectangle of the highlighted bones (focus parts), clipped to the 3D view
     let rect: Rect | null = null

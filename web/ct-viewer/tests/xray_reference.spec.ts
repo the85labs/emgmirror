@@ -26,7 +26,8 @@ async function settled(page: Page) {
   await page.waitForFunction(
     () => {
       const d = (window as any).__xrayDebug
-      return !!d && d.ready && d.focusSeq > 0 && d.frameSeq === d.focusSeq
+      // a frame drawn with the requested framing, framed for the stage's CURRENT size (a late resize re-frames)
+      return !!d && d.ready && d.focusSeq > 0 && d.frameSeq === d.focusSeq && d.framedForSize === true
     },
     null,
     { timeout: 90_000 },
@@ -418,7 +419,9 @@ test('c7_measure_hooks: modelReadyMs, avgFrameMs, gl info and dimMode are expose
 test('c7_fallback_dimming: a weak device dims with opaque/alpha blending, still accent + dimmed', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 }))
   await open(page, 'knee_ap')
-  await mode(page, 'side_by_side')
+  // condition, not a delay: the weak-device path is active before anything is probed
+  await page.waitForFunction(() => (window as any).__xrayDebug.dimMode === 'opaque')
+  await mode(page, 'side_by_side') // waits for a frame drawn with the new framing at the new stage size
   const d = await debug(page)
   expect(d.dimMode).toBe('opaque')
   expect((await pixel(page, 'probe')).accent, 'region accent in the fallback').toBeGreaterThan(ACCENT_MIN)

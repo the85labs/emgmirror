@@ -68,7 +68,11 @@ export interface ModelViewProps {
   /** hands out R3F's `invalidate` (request one more frame); used by the X-ray frame-time measurement */
   onInvalidate?: (invalidate: () => void) => void
   /** called after every drawn frame (overlay positions, test probes) */
-  onFrame?: (camera: THREE.PerspectiveCamera, size: { width: number; height: number }, appliedFocusSeq: number) => void
+  onFrame?: (
+    camera: THREE.PerspectiveCamera,
+    size: { width: number; height: number },
+    applied: { seq: number; w: number; h: number },
+  ) => void
 }
 
 export interface FocusRequest {
@@ -158,7 +162,9 @@ function Scene(props: ModelViewProps) {
   const anim = useRef<{ from: THREE.Vector3; to: THREE.Vector3; upFrom: THREE.Vector3; upTo: THREE.Vector3; t0: number; dur: number } | null>(null)
   const propsRef = useRef(props)
   const pendingReady = useRef<{ t0: number; tris: number } | null>(null)
-  const appliedFocus = useRef(0) // ANN-67: the last ocus.seq whose camera move has actually been applied
+  // ANN-67: the last focus request whose camera move has actually been applied, and the viewport size it was framed for
+  const appliedFocus = useRef({ seq: 0, w: 0, h: 0 })
+  const userMoved = useRef(false)
   propsRef.current = props
 
   // create engine + load model
@@ -281,10 +287,35 @@ function Scene(props: ModelViewProps) {
     const f = props.focus
     if (!engine || !f) return
     fit(engine, camera as THREE.PerspectiveCamera, { dir: f.dir.clone().normalize(), up: f.up.clone().normalize() }, !props.reducedMotion, f.box, f.margin)
-    appliedFocus.current = f.seq
+    appliedFocus.current = { seq: f.seq, w: size.width, h: size.height }
+    userMoved.current = false
     invalidate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, props.focus?.seq])
+
+  // The fly-to is framed for the viewport size at that moment. If the stage resizes right after (a mode switch, a late
+  // layout, a busy machine), frame it again for the new size, unless the user has already moved the camera themselves.
+  useEffect(() => {
+    const f = props.focus
+    if (!engine || !f || userMoved.current) return
+    if (appliedFocus.current.w === size.width && appliedFocus.current.h === size.height) return
+    fit(engine, camera as THREE.PerspectiveCamera, { dir: f.dir.clone().normalize(), up: f.up.clone().normalize() }, false, f.box, f.margin)
+    appliedFocus.current = { seq: f.seq, w: size.width, h: size.height }
+    invalidate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, size.width, size.height])
+
+  // a drag, wheel turn or key press means the user is steering: do not re-frame under them
+  useEffect(() => {
+    const wrap = gl.domElement.closest('[data-testid="model-canvas"]') ?? gl.domElement
+    const mark = () => {
+      userMoved.current = true
+    }
+    for (const ev of ['pointerdown', 'wheel', 'keydown']) wrap.addEventListener(ev, mark, { passive: true })
+    return () => {
+      for (const ev of ['pointerdown', 'wheel', 'keydown']) wrap.removeEventListener(ev, mark)
+    }
+  }, [gl])
 
   useEffect(() => {
     if (!engine || !props.regionSet) return
