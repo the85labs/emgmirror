@@ -73,7 +73,7 @@ jobs:
 
       - name: Install upload server dependencies
         working-directory: .
-        run: python -m pip install -e .
+        run: python -m pip install -e ".[dev]"
 
       - name: Install dependencies
         run: npm ci
