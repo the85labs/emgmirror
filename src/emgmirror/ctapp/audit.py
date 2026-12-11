@@ -9,7 +9,8 @@ One JSON object per line in ``CTAPP_DATA/audit.log``::
 * ``job``    - ``auth.job_ref(job id)``: a one-way reference, so the log is the only record left after a delete
                and still names no job id (an operator who knows a job id can compute its reference).
 * ``action`` - one of ``ACTIONS``.
-* optional ``status`` (the HTTP status of the request) and, for a kept consent record (AC 14), ``consent_at``,
+* optional ``status`` (the HTTP status of the request), ``grantee`` (``auth.owner_id`` hash of the user a case
+  is shared with, ANN-86) and, for a kept consent record (AC 14), ``consent_at``,
   ``notice_version`` and ``deleted_at``.
 
 Nothing image-derived is ever written: no file names, result paths, structure names, DICOM metadata or sizes.
@@ -25,8 +26,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ACTIONS = ("create", "upload", "start", "retry", "view", "download", "confirm", "delete", "sweep-delete",
-           "denied", "consent-kept")
-ALLOWED_EXTRA = ("status", "consent_at", "notice_version", "deleted_at", "job_id_hash")
+           "denied", "consent-kept",
+           # ANN-86 second-opinion access: grant / revoke by the owner, and every request by a grantee
+           "share", "unshare", "shared-view", "shared-download", "shared-denied")
+ALLOWED_EXTRA = ("status", "consent_at", "notice_version", "deleted_at", "job_id_hash", "grantee")
 _LOCK = threading.Lock()
 
 

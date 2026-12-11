@@ -13,6 +13,15 @@ import { writeEdgeLabels } from '../lib/orientation'
 
 export type ViewPreset = 'anterior' | 'posterior' | 'left' | 'right' | 'superior' | 'inferior'
 
+/** A camera pose in glTF metres (ANN-86 compare: synced between two panes). */
+export interface CameraPose {
+  position: [number, number, number]
+  target: [number, number, number]
+  up: [number, number, number]
+  /** increases on every change, so the same pose set twice is still applied */
+  seq: number
+}
+
 export interface StructureState {
   visible: boolean
   opacity: number
@@ -53,6 +62,10 @@ export interface ModelViewProps {
   onLocate?: (p: THREE.Vector3) => void
   /** linked position marker in glTF metres, or null */
   marker?: [number, number, number] | null
+  /** compare (ANN-86): a pose from the other pane to apply; null leaves the camera alone */
+  syncCamera?: CameraPose | null
+  /** every camera change made here (drag, pinch, keys, presets); not called for an applied `syncCamera` */
+  onCamera?: (pose: CameraPose) => void
 }
 
 /** Draw the measurement (world units are metres, labels in mm) into the SVG overlay. */
@@ -239,6 +252,45 @@ function Scene(props: ModelViewProps) {
     engine.setClip(region)
     invalidate()
   }, [engine, props.clip, invalidate])
+
+  // camera changes: reported to the parent (compare sync) and as a read-only test hook on the view container
+  const applying = useRef(false)
+  const poseSeq = useRef(0)
+  useEffect(() => {
+    const c = controls.current
+    if (!engine || !c) return
+    const wrap = gl.domElement.closest('[data-testid="model-canvas"]') as HTMLElement | null
+    const onChange = () => {
+      const r = (v: THREE.Vector3) => [v.x, v.y, v.z] as [number, number, number]
+      const pose: CameraPose = { position: r(camera.position), target: r(c.target), up: r(camera.up), seq: ++poseSeq.current }
+      if (wrap) wrap.dataset.camera = pose.position.map((v) => v.toFixed(4)).join(',')
+      if (!applying.current) propsRef.current.onCamera?.(pose)
+    }
+    onChange()
+    c.addEventListener('change', onChange)
+    return () => c.removeEventListener('change', onChange)
+  }, [engine, gl, camera])
+
+  const sync = props.syncCamera
+  useEffect(() => {
+    const c = controls.current
+    if (!engine || !c || !sync) return
+    applying.current = true
+    try {
+      anim.current = null
+      camera.position.set(...sync.position)
+      camera.up.set(...sync.up)
+      c.target.set(...sync.target)
+      camera.lookAt(c.target)
+      c.update()
+      const wrap = gl.domElement.closest('[data-testid="model-canvas"]') as HTMLElement | null
+      if (wrap) wrap.dataset.camera = sync.position.map((v) => v.toFixed(4)).join(',')
+    } finally {
+      applying.current = false
+    }
+    invalidate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, sync?.seq])
 
   // camera presets
   useEffect(() => {

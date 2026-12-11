@@ -5,6 +5,7 @@ import { emit } from '../lib/events'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
 import { xrayUploadRefusal } from '../xray/uploadChecks'
+import { SharedWithMe } from '../care/ShareDialog'
 
 type Phase =
   | { kind: 'idle' }
@@ -388,6 +389,7 @@ export default function UploadHome() {
             </button>
           </div>
         )}
+        <SharedWithMe />
       </main>
     </div>
   )

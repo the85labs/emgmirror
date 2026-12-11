@@ -39,7 +39,9 @@ DEFAULT_SECRET_HEADER = "X-Ctapp-Proxy-Secret"
 _DEFAULT_SALT = "ctapp-owner-v1"
 # Every X-ray / CT / MR job route: upload, status, series, start, retry, the X-ray confirm call and anything
 # added later under /api/jobs, plus every result file. Matched by prefix so new routes are covered by default.
-PROTECTED_PREFIXES = ("/api/jobs", "/results/")
+# ``/api/shared`` (ANN-86): the cases shared with the signed-in user.
+SHARED_PATH = "/api/shared"
+PROTECTED_PREFIXES = ("/api/jobs", "/results/", SHARED_PATH)
 _JOB_PATH = re.compile(r"^/(?:api/jobs|results)/([^/]+)(?:/|$)")
 # Starlette's TestClient reports this as the server address; a real socket always reports an IP address.
 _LOOPBACK_NAMES = {"localhost", "testserver"}

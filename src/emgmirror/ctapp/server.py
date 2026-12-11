@@ -30,6 +30,11 @@ Consent (ANN-77): ``POST /api/jobs`` requires ``consent_at`` (ISO 8601) and ``no
 the user agreed to, and stores both in the job's ``status.json``; without them it refuses with 400, unless
 ``CTAPP_DEV=1``.
 
+Second-opinion access (ANN-86, ``sharing``; off unless ``CTAPP_SHARING=1``): the owner can give one named
+signed-in user read-only access to one finished case (``POST/DELETE /api/jobs/{job}/shares``); ``GET /api/shared``
+lists the cases shared with the caller. A grantee may only read the job status and result files; any write is 403.
+Flag off: the share endpoints answer 404 and stored grants are ignored.
+
 Research use, not for diagnosis or surgical planning.
 """
 from __future__ import annotations
@@ -39,6 +44,7 @@ import json
 import math
 import os
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -50,7 +56,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp import audit, auth, sharing
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -268,6 +274,7 @@ def delete_job_data(job: str, who: str, action: str = "delete") -> str:
     and the audit log stores a one-way ``job_ref``."""
     store = _storage()
     st = store.read_status(job)
+    grants = sharing.read(store.path(job))  # ANN-86: grants live in the job folder and go with it
     with _CANCEL_LOCK:
         _CANCELLED.add(job)
     if _CURRENT["job"] == job:
@@ -282,6 +289,8 @@ def delete_job_data(job: str, who: str, action: str = "delete") -> str:
         _audit(who, job, "consent-kept", job_id_hash=auth.job_ref(job), consent_at=st.get("consent_at"),
                notice_version=st.get("notice_version"), deleted_at=deleted_at)
     _audit(who, job, action)
+    for g in grants:
+        _audit(who, job, "unshare", grantee=g["grantee"])
     _log(job, "deleted" if action == "delete" else "deleted by the retention schedule")
     return deleted_at
 
@@ -854,6 +863,7 @@ _SWEEPER = start_sweeper()
 
 # ------------------------------------------------------------------ access control (ANN-30)
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_SHARE_PATH = re.compile(r"^/api/(?:shared(?:/.*)?|jobs/[^/]+/shares(?:/.*)?)$")
 
 
 def _audit_action(method: str, path: str) -> str | None:
@@ -876,6 +886,9 @@ async def access_control(request: Request, call_next):
     (e.g. ``POST /api/jobs/{job}/xray/confirm``) are covered without changes here. Not signed in: 401. Unknown
     job or someone else's job: 404 (job ids cannot be probed)."""
     path = request.url.path
+    if _SHARE_PATH.match(path) and not sharing.enabled():
+        # ANN-86 flag off: the share endpoints do not exist (same answer signed in or not)
+        return JSONResponse({"detail": "Not Found"}, 404, headers=_NO_STORE)
     if not auth.requires_user(path):
         response = await call_next(request)
         if path.startswith("/api/"):
@@ -888,17 +901,28 @@ async def access_control(request: Request, call_next):
         return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
     owner = auth.owner_id(user)
     request.state.owner = owner
+    request.state.access = "owner"
     job = auth.job_in_path(path)
     if job is not None:
         store = _storage()
         if len(job) != 24 or not set(job) <= JOB_ID_CHARS or not store.exists(job):
             return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
         if store.read_status(job).get("owner_id") != owner:
-            _audit(owner, job, "denied", status=404)
-            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+            # ANN-86: a grantee of this case (flag on) may read it; everyone else gets the ANN-30 404
+            if not (sharing.enabled() and sharing.is_grantee(store.path(job), owner)):
+                _audit(owner, job, "denied", status=404)
+                return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+            if not sharing.grantee_may(request.method, path):
+                status = 404 if request.method in ("GET", "HEAD") else 403
+                _audit(owner, job, "shared-denied", status=status)
+                detail = "not found" if status == 404 else "This case was shared with you to view only."
+                return JSONResponse({"detail": detail}, status, headers=_NO_STORE)
+            request.state.access = "shared"
     response = await call_next(request)
     response.headers.update(_NO_STORE)
     action = _audit_action(request.method, path) if job is not None else None
+    if action and request.state.access == "shared":
+        action = "shared-download" if action == "download" else "shared-view"
     if action:
         _audit(owner, job, action, status=response.status_code)
     return response
@@ -908,6 +932,20 @@ def _owner(request: Request) -> str:
     owner = getattr(request.state, "owner", None)
     if not owner:  # the middleware sets it on every job route; never act on a job without it
         raise HTTPException(401, "Sign in to continue.")
+    return owner
+
+
+def _access(request: Request) -> str:
+    """``"owner"`` or ``"shared"`` (ANN-86 grantee), as set by ``access_control``."""
+    return getattr(request.state, "access", "owner")
+
+
+def _require_owner(request: Request) -> str:
+    """The owner of the job in the path. The middleware never lets a grantee reach an owner route; refused here
+    again in case a route is reached some other way."""
+    owner = _owner(request)
+    if _access(request) != "owner":
+        raise HTTPException(403, "This case was shared with you to view only.")
     return owner
 
 
@@ -1080,18 +1118,21 @@ def retry_job(job: str):
 
 
 @app.get("/api/jobs/{job}")
-def job_status(job: str):
+def job_status(job: str, request: Request):
     d = _job_dir(job)
     st = json.loads((d / "status.json").read_text())
     st["steps"] = STEPS
+    if _access(request) == "shared":  # ANN-86: a grantee sees the case, not who owns it or the consent record
+        return {**sharing.public_status(st), "access": "shared"}
+    st["access"] = "owner"
     return st
 
 
 @app.delete("/api/jobs/{job}")
 def delete_job(job: str, request: Request):
     """Delete a job of any kind (X-ray, CT, MR) and everything it produced, also while it is queued or running.
-    Returns the deletion time; afterwards every route and result URL of the job answers 404."""
-    owner = _owner(request)
+    Returns the deletion time; afterwards every route and result URL of the job answers 404 (for grantees too)."""
+    owner = _require_owner(request)
     _job_dir(job)
     deleted_at = delete_job_data(job, owner, "delete")
     return {"deleted": job, "deleted_at": deleted_at}
@@ -1109,6 +1150,92 @@ def result_file(job: str, path: str):
 @app.get("/api/health")
 def health():
     return JSONResponse({"ok": True, "queue": work.qsize()})
+
+
+# ------------------------------------------------------------------ second-opinion access (ANN-86, flagged)
+def _share_target(body) -> str:
+    """The grantee hash from a request body ``{"email": ...}`` (hashed with ``auth.owner_id``, never stored) or
+    ``{"grantee": <hash>}`` (revoke from the grant list)."""
+    if isinstance(body, dict):
+        email = body.get("email")
+        if isinstance(email, str) and email.strip():
+            if not sharing.valid_email(email):
+                raise HTTPException(400, "Enter the e-mail address the person signs in with.")
+            return auth.owner_id(email)
+        grantee = body.get("grantee")
+        if isinstance(grantee, str) and len(grantee) == 32 and set(grantee) <= JOB_ID_CHARS:
+            return grantee
+    raise HTTPException(400, "Enter the e-mail address the person signs in with.")
+
+
+async def _json_body(request: Request):
+    try:
+        return json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _grant_view(g: dict) -> dict:
+    return {"grantee": g["grantee"], "granted_at": g.get("granted_at")}
+
+
+@app.get("/api/jobs/{job}/shares")
+def list_shares(job: str, request: Request):
+    """The owner's grants for this case (grantee hashes only; the e-mail address is never stored)."""
+    _require_owner(request)
+    return {"job": job, "shares": [_grant_view(g) for g in sharing.read(_job_dir(job))]}
+
+
+@app.post("/api/jobs/{job}/shares")
+async def add_share(job: str, request: Request):
+    """Give one named signed-in user read-only access to this finished case: body ``{"email": "..."}``."""
+    owner = _require_owner(request)
+    d = _job_dir(job)
+    grantee = _share_target(await _json_body(request))
+    if grantee == owner:
+        raise HTTPException(400, "This is your own case. Enter the other person's e-mail address.")
+    if json.loads((d / "status.json").read_text()).get("state") != "done":
+        raise HTTPException(409, "A case can be shared once it has finished processing.")
+    try:
+        g, created = sharing.grant(d, grantee)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if created:
+        _audit(owner, job, "share", grantee=grantee, status=200)
+    return {"job": job, "share": _grant_view(g), "created": created}
+
+
+@app.delete("/api/jobs/{job}/shares")
+async def remove_share(job: str, request: Request, grantee: str | None = None):
+    """Revoke a grant (body ``{"email": ...}`` or ``{"grantee": <hash>}``, or ``?grantee=<hash>``). Grants are
+    re-read on every request, so access ends with the grantee's next request."""
+    owner = _require_owner(request)
+    d = _job_dir(job)
+    target = _share_target({"grantee": grantee} if grantee else await _json_body(request))
+    if not sharing.revoke(d, target):
+        raise HTTPException(404, "This case is not shared with that person.")
+    _audit(owner, job, "unshare", grantee=target, status=200)
+    return {"job": job, "revoked": target}
+
+
+@app.get(auth.SHARED_PATH)
+def shared_with_me(request: Request):
+    """Cases other users shared with the signed-in user (job id, kind, state, created, shared). Never who owns
+    them. The case library (DW-1) lists these; the upload page shows a simple list until then."""
+    me = _owner(request)
+    store = _storage()
+    out = []
+    for job in store.list_jobs():
+        g = next((g for g in sharing.read(store.path(job)) if g["grantee"] == me), None)
+        if g is None:
+            continue
+        st = store.read_status(job)
+        if st.get("owner_id") == me:
+            continue
+        out.append({"job": job, "kind": st.get("kind"), "state": st.get("state"), "created": st.get("created"),
+                    "granted_at": g.get("granted_at"), "access": "shared"})
+    out.sort(key=lambda c: c.get("granted_at") or 0, reverse=True)
+    return {"cases": out}
 
 
 # ------------------------------------------------------------------ X-ray confirm (ANN-67)
@@ -1152,6 +1279,8 @@ def public_config():
         "keep_consent_after_delete": keep_consent_after_delete(),
         # ANN-77 notice: words ``retention_days`` above (the one retention value) and shows this contact
         "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
+        # ANN-86: second-opinion access is on (``CTAPP_SHARING=1``); the UI shows its controls only then
+        "sharing": sharing.enabled(),
     }
 
 

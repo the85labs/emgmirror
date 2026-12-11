@@ -204,6 +204,10 @@ export interface JobStatus {
   preview?: { ready: boolean; file: string; url: string; seconds?: number }
   /** CPU draft bones (ANN-73): `file` is relative to the result folder, e.g. `draft/manifest.json`. */
   draft?: { ready: boolean; file?: string; url?: string; seconds?: number; error_class?: ErrorClass }
+  /** ANN-86: "owner", or "shared" when the case was shared with the signed-in user (view only) */
+  access?: 'owner' | 'shared'
+  created?: number
+  kind?: string
 }
 
 /** One structure as the viewer uses it. */
