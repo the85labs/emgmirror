@@ -4,10 +4,10 @@ import { DRAFT_DIR, hasModel, join, loadAnalysis, loadDraft, meshSource, loadJob
 import { loadVolume, type VolumeResult } from './lib/volume'
 import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
-import type { StructureState, ViewPreset } from './model/ModelView'
-import type { SliceLayout } from './slices/SliceView'
+import type { ModelApi, StructureState, ViewPreset } from './model/ModelView'
+import type { SliceApi, SliceLayout } from './slices/SliceView'
 import type { ObliqueState } from './slices/ObliqueView'
-import type { VolumeClip } from './volume/VolumeView'
+import type { VolumeApi, VolumeClip } from './volume/VolumeView'
 import StructureList from './ui/StructureList'
 import Downloads from './ui/Downloads'
 import VersionTag from './ui/VersionTag'
@@ -29,6 +29,16 @@ import OrientationMarkers from './ui/OrientationMarkers'
 import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
 import XrayResult from './xray/XrayResult'
+import ToolOverlay, { type ActiveTool, type Pending } from './tools/ToolOverlay'
+import ToolsBar from './tools/ToolsBar'
+import ToolsPanel from './tools/ToolsPanel'
+import { useWorkspace } from './tools/useWorkspace'
+import { formatValue, measureValue, POINTS } from './tools/measure'
+import { LIMITS, newId, type Bookmark, type ToolView, type ViewState } from './tools/workspace'
+import type { PickResult, Shape2D } from './tools/overlay'
+import { download, fileName, snapshotCanvas } from './tools/snapshot'
+import { TOOLS_COPY } from './tools/toolsCopy'
+import type { Vec3 } from './lib/coords'
 
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
@@ -139,9 +149,19 @@ export default function App() {
   })
   const [saveState, setSaveState] = useState<string | null>(null)
   const orientRef = useRef<HTMLDivElement>(null)
-  const measureRef = useRef<SVGSVGElement>(null)
-  const [measuring, setMeasuring] = useState(false)
-  const [measurePts, setMeasurePts] = useState<THREE.Vector3[]>([])
+  // doctor tools (ANN-85): measurements, notes, bookmarked views and snapshots
+  const modelApi = useRef<ModelApi | null>(null)
+  const sliceApi = useRef<SliceApi | null>(null)
+  const volumeApi = useRef<VolumeApi | null>(null)
+  const shapesRef = useRef<Record<string, Shape2D[]>>({})
+  const [dtool, setDtoolState] = useState<ActiveTool>(null)
+  const [pending, setPendingState] = useState<Pending | null>(null)
+  const pendingRef = useRef<Pending | null>(null)
+  const [selectedItem, setSelectedItem] = useState<string | null>(null)
+  const [noteAt, setNoteAt] = useState<Vec3 | null>(null)
+  const restoreRef = useRef<{ state: ViewState; until: number; done: Set<string> } | null>(null)
+  const [restoreSeq, setRestoreSeq] = useState(0)
+  const captureRef = useRef<(() => unknown) | null>(null)
   const orientRef2 = useRef<HTMLDivElement>(null)
   const systemDark = useMedia('(prefers-color-scheme: dark)')
   const [themePref, setThemePref] = useState<'system' | 'light' | 'dark'>(() => {
@@ -583,6 +603,180 @@ export default function App() {
       </div>
     ) : null
 
+  // ------------------------------------------------------------------ doctor tools (ANN-85)
+  // never in X-ray mode (ANN-67 C4): an X-ray result returns before any of this is rendered, and loads no workspace
+  const isXray = manifest?.kind === 'xray_2d'
+  const toolsAvailable = !isXray && !!(manifest || preview)
+  const { ws, setWs, state: wsState } = useWorkspace(deleteTarget, toolsAvailable)
+  const sliceToolsOk = tab === 'slices' && slicesOpened && !sliceStatus.loading && !sliceStatus.error && ['axial', 'coronal', 'sagittal', 'multi'].includes(sliceMode)
+  const volumeToolsOk = volumeOpened && !volStatus.loading && !volStatus.error
+  const toolsShown = toolsAvailable && (tab === 'model' ? modelOk : tab === 'slices' ? true : !!renderUrl)
+  const canPlace = tab === 'model' ? modelOk && modelReady : tab === 'slices' ? sliceToolsOk : volumeToolsOk
+  const caseLabel = TOOLS_COPY.caseLabel(((manifest?.study ?? preview?.study)?.study_hash ?? '').slice(0, 8) || 'sample')
+
+  const setPending = (p: Pending | null) => {
+    pendingRef.current = p
+    setPendingState(p)
+  }
+  const setDtool = (t: ActiveTool) => {
+    setDtoolState(t)
+    setPending(null)
+  }
+  // a pending measurement belongs to the view it was started on
+  useEffect(() => {
+    pendingRef.current = null
+    setPendingState(null)
+  }, [tab, sliceMode])
+
+  const onToolPick = (view: ToolView, hit: PickResult) => {
+    if (!dtool || reference) return
+    if (dtool === 'note') {
+      setNoteAt(hit.lps)
+      return
+    }
+    const prev = pendingRef.current
+    const same = prev && prev.view === view && prev.kind === dtool && (view !== 'slices' || prev.plane === hit.plane)
+    const points = same ? [...prev.points, hit.lps] : [hit.lps]
+    if (points.length < POINTS[dtool]) {
+      setPending({ kind: dtool, view, points, plane: hit.plane })
+      return
+    }
+    setPending(null)
+    if (ws.measurements.length >= LIMITS.measurements) return
+    const m = { id: newId('m'), kind: dtool, view, points, ...(view === 'slices' && hit.plane !== undefined ? { plane: hit.plane } : {}), label: '' }
+    setWs((w) => ({ ...w, measurements: [...w.measurements, m] }))
+    setSelectedItem(m.id)
+    setAnnounce(TOOLS_COPY.added(formatValue(dtool, measureValue(dtool, points))))
+  }
+  const onToolMove = (id: string, index: number, hit: PickResult) => {
+    if (reference) return
+    setWs((w) => ({
+      ...w,
+      measurements: w.measurements.map((m) => (m.id === id && (m.view !== 'slices' || m.plane === hit.plane) ? { ...m, points: m.points.map((q, i) => (i === index ? hit.lps : q)) } : m)),
+    }))
+  }
+  const addNote = (text: string | null) => {
+    const at = noteAt
+    setNoteAt(null)
+    if (!text || !at || ws.annotations.length >= LIMITS.annotations) return
+    const a = { id: newId('a'), lps: at, text: text.slice(0, LIMITS.text) }
+    setWs((w) => ({ ...w, annotations: [...w.annotations, a] }))
+    setSelectedItem(a.id)
+    link.fromNote(at)
+    setAnnounce(TOOLS_COPY.added(TOOLS_COPY.note))
+  }
+  const removeItem = (id: string) => {
+    setWs((w) => ({ ...w, measurements: w.measurements.filter((m) => m.id !== id), annotations: w.annotations.filter((a) => a.id !== id), bookmarks: w.bookmarks.filter((b) => b.id !== id) }))
+    if (selectedItem === id) setSelectedItem(null)
+  }
+  /** Bring a point into view: the slices move there (and the model marker, through the linked position). */
+  const goTo = (view: ToolView | null, lps: Vec3) => {
+    if (view) {
+      setTab(view)
+      if (view === 'slices') setSlicesOpened(true)
+      if (view === 'volume') setVolumeOpened(true)
+    }
+    if (link.enabled) link.fromNote(lps)
+    else sliceApi.current?.setCrosshair(lps)
+    if (narrow) setPanelOpen(false)
+  }
+  const captureView = (): ViewState => {
+    const finiteWin = Number.isFinite(win.centre) && Number.isFinite(win.width)
+    const vc = volumeApi.current?.getCamera()
+    return {
+      tab,
+      sliceMode,
+      crosshair: sliceApi.current?.getCrosshair() ?? link.point?.lps ?? null,
+      ...(finiteWin ? { window: { centre: win.centre, width: win.width, preset: win.preset } } : {}),
+      visible: structures.filter((_, i) => effStates[i]?.visible).map((x) => x.id),
+      ...(modelApi.current ? { camera: modelApi.current.getCamera() } : {}),
+      ...(vc ? { volume: { ...vc, preset: volPreset } } : {}),
+    }
+  }
+  captureRef.current = captureView
+  const addBookmark = (name: string) => {
+    if (ws.bookmarks.length >= LIMITS.bookmarks) return
+    const b: Bookmark = { id: newId('b'), name: name.slice(0, LIMITS.name), state: captureView() }
+    setWs((w) => ({ ...w, bookmarks: [...w.bookmarks, b] }))
+    setAnnounce(TOOLS_COPY.added(name))
+  }
+  const restoreView = (b: Bookmark) => {
+    const s = b.state
+    setDtool(null)
+    setTab(s.tab)
+    if (s.tab === 'slices') setSlicesOpened(true)
+    if (s.tab === 'volume') setVolumeOpened(true)
+    if (s.sliceMode) setSliceMode(s.sliceMode as SliceMode)
+    if (s.window && Number.isFinite(s.window.centre) && Number.isFinite(s.window.width) && s.window.width > 0) setWin({ centre: s.window.centre, width: s.window.width, preset: s.window.preset as WindowState['preset'] })
+    if (s.visible) {
+      const vis = new Set(s.visible)
+      setIsolated(-1)
+      setStates((prev) => prev.map((st, i) => ({ ...st, visible: vis.has(structures[i]?.id) })))
+    }
+    if (s.volume?.preset && VOLUME_PRESETS.some((x) => x.name === s.volume!.preset)) setVolPreset(s.volume.preset as VolumePresetName)
+    restoreRef.current = { state: s, until: performance.now() + 10_000, done: new Set() }
+    setRestoreSeq((n) => n + 1)
+    if (narrow) setPanelOpen(false)
+    setAnnounce(TOOLS_COPY.restored(b.name))
+  }
+  // cameras and slice positions are applied once each view is ready (a view may mount only now)
+  useEffect(() => {
+    if (!restoreSeq) return
+    let raf = 0
+    const tick = () => {
+      const r = restoreRef.current
+      if (!r || performance.now() > r.until) return
+      const s = r.state
+      if (s.camera && !r.done.has('camera') && modelApi.current) {
+        modelApi.current.setCamera(s.camera)
+        r.done.add('camera')
+      }
+      if (s.volume && !r.done.has('volume') && volumeApi.current) {
+        volumeApi.current.setCamera(s.volume)
+        r.done.add('volume')
+      }
+      if (s.crosshair && !r.done.has('crosshair') && sliceApi.current) {
+        sliceApi.current.setCrosshair(s.crosshair)
+        r.done.add('crosshair')
+      }
+      const want = (s.camera && modelOk ? 1 : 0) + (s.volume ? 1 : 0) + (s.crosshair ? 1 : 0)
+      if (r.done.size < want) raf = requestAnimationFrame(tick)
+    }
+    tick()
+    return () => cancelAnimationFrame(raf)
+  }, [restoreSeq, modelOk])
+  const doSnapshot = async () => {
+    const ad = tab === 'model' ? (modelReady ? modelApi.current : null) : tab === 'slices' ? (sliceMode === 'oblique' ? null : sliceApi.current) : volumeApi.current
+    if (!ad) return
+    const c = snapshotCanvas(ad, shapesRef.current[tab] ?? [], caseLabel)
+    if (!c) return
+    await download(c, fileName(caseLabel))
+    setAnnounce(TOOLS_COPY.snapshotSaved)
+  }
+  // read-only test hook: the workspace as saved
+  useEffect(() => {
+    ;(window as unknown as { __ctvTools?: unknown }).__ctvTools = { ws, tool: dtool, pending, state: wsState, view: () => captureRef.current?.() }
+  }, [ws, dtool, pending, wsState])
+
+  const toolOverlay = (view: ToolView, active: boolean, adapter: React.RefObject<ModelApi | SliceApi | VolumeApi | null>, place: boolean) => (
+    <ToolOverlay
+      view={view}
+      active={active}
+      adapter={adapter}
+      measurements={ws.measurements}
+      annotations={ws.annotations}
+      pending={pending}
+      selected={selectedItem}
+      tool={dtool}
+      canPlace={place && active}
+      editable={!reference}
+      onPick={onToolPick}
+      onMove={onToolMove}
+      onSelect={setSelectedItem}
+      shapes={shapesRef}
+    />
+  )
+
   // ANN-30: once deleted, nothing of the upload is shown again
   if (deletedAt) return <Deleted deletedAt={deletedAt} />
 
@@ -661,6 +855,23 @@ export default function App() {
       )}
 
       <aside id="sidebar" className="sidebar" aria-label={COPY.structures}>
+        {toolsAvailable && (
+          <ToolsPanel
+            ws={ws}
+            editable={!reference}
+            selected={selectedItem}
+            onGoMeasurement={(m) => {
+              setSelectedItem(m.id)
+              goTo(m.view, m.points[m.kind === 'angle' ? 1 : 0])
+            }}
+            onGoNote={(a) => {
+              setSelectedItem(a.id)
+              goTo(null, a.lps)
+            }}
+            onRestore={restoreView}
+            onRemove={removeItem}
+          />
+        )}
         <ProcessingReport report={manifest?.processing} volumeOnly={scan.volumeOnly} />
         {noModel ? (
           <p className="source-note" role="note">
@@ -720,6 +931,21 @@ export default function App() {
       </aside>
 
       <main id="main" className="main" tabIndex={-1}>
+        {toolsShown && (
+          <ToolsBar
+            tool={dtool}
+            onTool={setDtool}
+            canPlace={canPlace}
+            editable={!reference}
+            step={pending && pending.view === tab ? pending.points.length : 0}
+            saveState={wsState}
+            bookmarkCount={ws.bookmarks.length}
+            onBookmark={addBookmark}
+            onSnapshot={() => void doSnapshot()}
+            noteAt={!!noteAt}
+            onNote={addNote}
+          />
+        )}
         {error && (
           <div className="error" role="alert">
             <strong>{COPY.errorTitle}</strong> {error}
@@ -753,23 +979,6 @@ export default function App() {
                     {COPY.cutMode[m]}
                   </button>
                 ))}
-              </div>
-              <div className="group" role="group" aria-label="Measure">
-                <button
-                  aria-pressed={measuring}
-                  title="Measure a straight-line distance: click two points on the model"
-                  onClick={() => {
-                    setMeasuring((m) => !m)
-                    setMeasurePts([])
-                  }}
-                >
-                  Measure
-                </button>
-                {measuring && (
-                  <span className="hint" role="status">
-                    {measurePts.length === 0 ? 'Click the first point' : measurePts.length === 1 ? 'Click the second point' : 'Click again to start a new measurement'}
-                  </span>
-                )}
               </div>
               </>)}
             </div>
@@ -837,10 +1046,8 @@ export default function App() {
                   erasures={erasures}
                   hoverEnabled={!reference}
                   orientEl={orientRef}
-                  measuring={modelOk && measuring}
-                  measurePts={modelOk ? measurePts : []}
-                  onMeasure={(p) => setMeasurePts((prev) => (prev.length >= 2 ? [p] : [...prev, p]))}
-                  measureEl={measureRef}
+                  toolActive={modelOk && !!dtool}
+                  apiRef={modelOk ? modelApi : undefined}
                   onLocate={modelOk && link.enabled ? (pt) => link.fromModel([pt.x, pt.y, pt.z]) : undefined}
                   marker={modelOk ? link.gltf : null}
                 />
@@ -848,12 +1055,7 @@ export default function App() {
             )}
             <OrientationMarkers ref={orientRef} />
             {modelOk && modelReady && <PositionReadout link={link} />}
-            <svg ref={measureRef} className="measure-layer" aria-hidden={measurePts.length === 0} />
-            {measuring && measurePts.length === 2 && (
-              <p className="sr-only" role="status">
-                {`Distance ${(measurePts[0].distanceTo(measurePts[1]) * 1000).toFixed(1)} millimetres`}
-              </p>
-            )}
+            {modelOk && toolOverlay('model', tab === 'model' && modelReady, modelApi, modelReady)}
             {(modelOk || shownDraft) && !modelReady && !error && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
@@ -1029,6 +1231,7 @@ export default function App() {
                   dark={dark}
                   markerLps={link.point?.lps ?? null}
                   onStatus={onVolumeStatus}
+                  apiRef={volumeApi}
                 />
               </Suspense>
             )}
@@ -1050,6 +1253,7 @@ export default function App() {
             )}
             <p className="slice-hint">{COPY.volumeHint}</p>
             <PositionReadout link={link} />
+            {volumeOpened && renderUrl && toolOverlay('volume', tab === 'volume', volumeApi, volumeToolsOk)}
           </div>
         </section>
 
@@ -1121,6 +1325,7 @@ export default function App() {
                   linkPoint={link.point}
                   onCrosshair={link.fromSlices}
                   onGrid={link.setSliceGrid}
+                  apiRef={sliceApi}
                 />
               </Suspense>
             )}
@@ -1143,6 +1348,7 @@ export default function App() {
             )}
             <p className="slice-hint">{sliceMode === 'oblique' ? COPY.obliqueHint : COPY.sliceHint}</p>
             {sliceMode !== 'oblique' && <PositionReadout link={link} />}
+            {sliceMode !== 'oblique' && slicesOpened && toolOverlay('slices', tab === 'slices', sliceApi, sliceToolsOk)}
           </div>
         </section>
       </main>

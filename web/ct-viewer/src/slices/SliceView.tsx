@@ -4,6 +4,8 @@ import type { Structure } from '../lib/manifest'
 import { WINDOW_PRESETS, type WindowState } from '../lib/windows'
 import { COPY } from '../ui/copy'
 import { gridFromRasAffine, lpsToRas, rasToLps, type Grid, type Vec3 } from '../lib/coords'
+import type { P2, ViewAdapter } from '../tools/overlay'
+import { sliceTolerance } from '../tools/measure'
 
 export type SliceLayout = 'axial' | 'coronal' | 'sagittal' | 'multi' | 'render'
 
@@ -39,6 +41,31 @@ export interface SliceViewProps {
   onCrosshair?: (lps: Vec3) => void
   /** grid of the loaded slice volume (LPS), from its NIfTI header */
   onGrid?: (g: Grid | null) => void
+  /** doctor tools (ANN-85): picking, projection and capture on the slices, plus the crosshair for bookmarks */
+  apiRef?: React.MutableRefObject<SliceApi | null>
+}
+
+export interface SliceApi extends ViewAdapter {
+  getCrosshair(): Vec3
+  setCrosshair(lps: Vec3): void
+}
+
+interface Tile {
+  axCorSag: number
+  leftTopWidthHeight?: number[]
+  mvpMatrix?: ArrayLike<number>
+  planeNormal?: ArrayLike<number>
+  planePoint?: ArrayLike<number>
+}
+
+/** World (RAS mm) to canvas backing-store pixels on a tile, as NiiVue's own mmToCanvas does. */
+function toTile(t: Tile, p: Vec3): [number, number] | null {
+  const m = t.mvpMatrix!, l = t.leftTopWidthHeight!
+  const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]
+  const y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]
+  const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]
+  if (Math.abs(w) < 1e-9) return null
+  return [l[0] + (x / w + 1) * 0.5 * l[2], l[1] + (1 - y / w) * 0.5 * l[3]]
 }
 
 function labelColormap(structures: Structure[], visible: boolean[]) {
@@ -127,13 +154,17 @@ export default function SliceView(p: SliceViewProps) {
         })
         // read-only test hook: the slice crosshair in LPS mm
         ;(window as unknown as { __ctvSliceCrosshair?: () => Vec3 }).__ctvSliceCrosshair = () => rasToLps(nv.getCrosshairPos())
+        // test hook (ANN-85): move to another slice position (LPS mm), as scrolling through the slices does
+        ;(window as unknown as { __ctvSliceGoTo?: (lps: Vec3) => void }).__ctvSliceGoTo = (lps) => nv.setCrosshairPos(lpsToRas(lps))
         // read-only test hook (ANN-26): the display window applied to the slices, and the file they show
         ;(window as unknown as { __ctvSliceWindow?: unknown }).__ctvSliceWindow = () => {
           const v = nv.volumes[0] as unknown as { calMin: number; calMax: number }
           return { calMin: v.calMin, calMax: v.calMax, url: pRef.current.ctUrl }
         }
         const hdr = (nv.volumes[0] as unknown as { hdr?: { affine?: number[][]; dims?: number[] } }).hdr
-        pRef.current.onGrid?.(hdr?.affine && hdr.dims ? gridFromRasAffine(hdr.affine, hdr.dims.slice(1, 4)) : null)
+        const grid = hdr?.affine && hdr.dims ? gridFromRasAffine(hdr.affine, hdr.dims.slice(1, 4)) : null
+        pRef.current.onGrid?.(grid)
+        if (pRef.current.apiRef) pRef.current.apiRef.current = sliceApi(nv, canvas.current!, grid)
         if (!finite(p.window)) {
           const v = nv.volumes[0] as unknown as { calMin: number; calMax: number }
           p.onWindow({ centre: (v.calMin + v.calMax) / 2, width: v.calMax - v.calMin, preset: 'auto' })
@@ -146,6 +177,7 @@ export default function SliceView(p: SliceViewProps) {
     })()
     return () => {
       cancelled = true
+      if (pRef.current.apiRef) pRef.current.apiRef.current = null
       nv.destroy()
       nvRef.current = null
       labelsRef.current = null
@@ -254,6 +286,62 @@ export default function SliceView(p: SliceViewProps) {
   }, [p.dark, ready])
 
   return <canvas ref={canvas} className="slice-canvas" aria-label={p.ct === false ? COPY.slicesCanvasLabel : COPY.slicesCanvasLabelCT} />
+}
+
+/**
+ * The doctor tools' view of the slices (ANN-85). NiiVue's world is RAS mm through the scan's own sform (oblique
+ * grids included: its coronal and sagittal tiles then lie along the tilted voxel planes), so LPS = rasToLps(world).
+ * A measurement shows on every 2D tile of its orientation whose plane passes within half a slice of all its points;
+ * a note shows on any 2D tile through its point.
+ */
+function sliceApi(nv: NiiVue, canvas: HTMLCanvasElement, grid: Grid | null): SliceApi {
+  const anv = nv as unknown as {
+    clientToCanvas(x: number, y: number): [number, number] | null
+    hitTest(x: number, y: number): { isRender: boolean; sliceType: number } | null
+    canvasToMM(x: number, y: number): [number, number, number] | null
+    getScreenTiles(): readonly Tile[]
+    getCanvasImage(): ImageData | null
+  }
+  let cache: { t: number; tiles: readonly Tile[] } | null = null
+  const tiles = () => {
+    const now = performance.now()
+    if (!cache || now - cache.t > 12) cache = { t: now, tiles: anv.getScreenTiles() }
+    return cache.tiles
+  }
+  return {
+    canvas: () => canvas,
+    pick(clientX, clientY) {
+      const c = anv.clientToCanvas(clientX, clientY)
+      if (!c) return null
+      const hit = anv.hitTest(c[0], c[1])
+      if (!hit || hit.isRender || hit.sliceType > 2) return null
+      const mm = anv.canvasToMM(c[0], c[1])
+      return mm ? { lps: rasToLps([mm[0], mm[1], mm[2]]), plane: hit.sliceType as 0 | 1 | 2 } : null
+    },
+    project(points, plane, kind) {
+      const out: P2[][] = []
+      const s = canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 1
+      for (const t of tiles()) {
+        if (t.axCorSag > 2 || !t.mvpMatrix || !t.planeNormal || !t.planePoint || !t.leftTopWidthHeight) continue
+        if (kind === 'measure' && t.axCorSag !== plane) continue
+        const n: Vec3 = [t.planeNormal[0], t.planeNormal[1], t.planeNormal[2]]
+        const tol = sliceTolerance(grid, rasToLps(n))
+        const ras = points.map(lpsToRas)
+        const on = ras.every((r) => Math.abs(n[0] * (r[0] - t.planePoint![0]) + n[1] * (r[1] - t.planePoint![1]) + n[2] * (r[2] - t.planePoint![2])) <= tol)
+        if (!on) continue
+        const px = ras.map((r) => toTile(t, r))
+        if (px.some((q) => !q)) continue
+        const [l, top, w, h] = t.leftTopWidthHeight
+        const pts = (px as [number, number][]).map(([x, y]) => ({ x: x / s, y: y / s }))
+        if (kind === 'pin' && !(px as [number, number][]).every(([x, y]) => x >= l && x <= l + w && y >= top && y <= top + h)) continue
+        out.push(pts)
+      }
+      return out
+    },
+    capture: () => anv.getCanvasImage(),
+    getCrosshair: () => rasToLps(nv.getCrosshairPos()),
+    setCrosshair: (lps) => nv.setCrosshairPos(lpsToRas(lps)),
+  }
 }
 
 export { WINDOW_PRESETS }

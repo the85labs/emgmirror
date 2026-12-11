@@ -862,7 +862,7 @@ def _audit_action(method: str, path: str) -> str | None:
         return None
     if method in ("GET", "HEAD"):
         return "download" if path.startswith("/results/") else "view"
-    for suffix, action in (("/confirm", "confirm"), ("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
+    for suffix, action in (("/workspace", "workspace"), ("/confirm", "confirm"),("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
         if path.endswith(suffix):
             return action
     return "view"
@@ -1136,6 +1136,39 @@ async def xray_confirm(job: str, request: Request):
         raise HTTPException(exc.status, exc.message) from None
     _log(job, f"x-ray confirmed ({entry['by']})")
     return {"job": job, "xray_confirmed": entry}
+
+
+# ------------------------------------------------------------------ doctor workspace (ANN-85)
+def _workspace_job(job: str) -> Path:
+    from emgmirror.ctapp.workspace import WorkspaceError
+
+    d = _job_dir(job)
+    st = json.loads((d / "status.json").read_text()) if (d / "status.json").exists() else {}
+    if st.get("kind") == "xray":  # ANN-67 C4: no measurement tools on an X-ray
+        e = WorkspaceError("Not available for X-ray images.", 409)
+        raise HTTPException(e.status, e.message)
+    return d
+
+
+@app.get("/api/jobs/{job}/workspace")
+def get_workspace(job: str):
+    """Measurements, notes and bookmarked views of this upload (owner only, via ``access_control``)."""
+    from emgmirror.ctapp import workspace
+
+    return workspace.read(_workspace_job(job))
+
+
+@app.put("/api/jobs/{job}/workspace")
+async def put_workspace(job: str, request: Request):
+    """Replace the workspace. The note text is the doctor's own: it is not logged and not audited."""
+    from emgmirror.ctapp import workspace
+
+    d = _workspace_job(job)
+    try:
+        doc = workspace.parse(await request.body())
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    return {"ok": True, "saved_at": workspace.write(d, doc)}
 
 
 @app.get("/api/config")

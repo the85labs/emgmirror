@@ -10,6 +10,8 @@ import type { VolumeResult } from '../lib/volume'
 import { ModelEngine, type ClipRegion } from './engine'
 import { clipRegion, type ClipState } from './clip'
 import { writeEdgeLabels } from '../lib/orientation'
+import { gltfToLps, lpsToGltf, type Vec3 } from '../lib/coords'
+import type { ViewAdapter } from '../tools/overlay'
 
 export type ViewPreset = 'anterior' | 'posterior' | 'left' | 'right' | 'superior' | 'inferior'
 
@@ -44,68 +46,25 @@ export interface ModelViewProps {
   erasures: { index: number; center: THREE.Vector3; radius: number }[]
   hoverEnabled: boolean
   orientEl: React.RefObject<HTMLDivElement | null>
-  /** distance tool: clicks add surface points; the overlay draws the line and length */
-  measuring: boolean
-  measurePts: THREE.Vector3[]
-  onMeasure: (p: THREE.Vector3) => void
-  measureEl: React.RefObject<SVGSVGElement | null>
+  /** a doctor tool is active (ANN-85): taps place points (ToolOverlay) instead of isolating or locating */
+  toolActive: boolean
+  /** doctor tools: picking, projection, capture and the camera for bookmarks */
+  apiRef?: React.MutableRefObject<ModelApi | null>
   /** linked position (ANN-28): a click on a surface reports the hit point in glTF metres */
   onLocate?: (p: THREE.Vector3) => void
   /** linked position marker in glTF metres, or null */
   marker?: [number, number, number] | null
 }
 
-/** Draw the measurement (world units are metres, labels in mm) into the SVG overlay. */
-function drawMeasure(svg: SVGSVGElement | null, pts: THREE.Vector3[], cam: THREE.Camera, w: number, h: number) {
-  if (!svg) return
-  if (pts.length === 0) {
-    if (svg.firstChild) svg.replaceChildren()
-    return
-  }
-  const scr = pts.map((p) => {
-    const v = p.clone().project(cam)
-    return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h, front: v.z < 1 }
-  })
-  const ns = 'http://www.w3.org/2000/svg'
-  const nodes: SVGElement[] = []
-  if (scr.length === 2) {
-    const line = document.createElementNS(ns, 'line')
-    line.setAttribute('x1', String(scr[0].x))
-    line.setAttribute('y1', String(scr[0].y))
-    line.setAttribute('x2', String(scr[1].x))
-    line.setAttribute('y2', String(scr[1].y))
-    line.setAttribute('class', 'm-line')
-    nodes.push(line)
-    const mm = pts[0].distanceTo(pts[1]) * 1000
-    const g = document.createElementNS(ns, 'g')
-    const mx = (scr[0].x + scr[1].x) / 2, my = (scr[0].y + scr[1].y) / 2
-    g.setAttribute('transform', `translate(${mx},${my - 14})`)
-    const label = `${mm.toFixed(1)} mm`
-    const bg = document.createElementNS(ns, 'rect')
-    const tw = label.length * 8 + 14
-    bg.setAttribute('x', String(-tw / 2))
-    bg.setAttribute('y', '-13')
-    bg.setAttribute('width', String(tw))
-    bg.setAttribute('height', '24')
-    bg.setAttribute('rx', '12')
-    bg.setAttribute('class', 'm-label-bg')
-    const t = document.createElementNS(ns, 'text')
-    t.setAttribute('text-anchor', 'middle')
-    t.setAttribute('y', '4')
-    t.setAttribute('class', 'm-label')
-    t.textContent = label
-    g.append(bg, t)
-    nodes.push(g)
-  }
-  for (const s of scr) {
-    const c = document.createElementNS(ns, 'circle')
-    c.setAttribute('cx', String(s.x))
-    c.setAttribute('cy', String(s.y))
-    c.setAttribute('r', '5')
-    c.setAttribute('class', 'm-point')
-    nodes.push(c)
-  }
-  svg.replaceChildren(...nodes)
+export interface ModelCamera {
+  position: Vec3
+  target: Vec3
+  up: Vec3
+}
+
+export interface ModelApi extends ViewAdapter {
+  getCamera(): ModelCamera
+  setCamera(c: ModelCamera): void
 }
 
 MeshoptDecoder.useWorkers?.(Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)))
@@ -203,10 +162,6 @@ function Scene(props: ModelViewProps) {
     invalidate()
   }, [engine, props.states, props.isolated, props.selected, invalidate])
 
-  useEffect(() => {
-    invalidate()
-  }, [props.measurePts, invalidate])
-
   const mk = props.marker
   useEffect(() => {
     if (!engine) return
@@ -296,7 +251,6 @@ function Scene(props: ModelViewProps) {
     if (!engine) return
     engine.render()
     writeEdgeLabels(propsRef.current.orientEl.current, camera.quaternion)
-    drawMeasure(propsRef.current.measureEl.current, propsRef.current.measurePts, camera, size.width, size.height)
     // read-only test hook: where the linked-position marker is drawn (CSS pixels in the canvas)
     const m = propsRef.current.marker
     if (m) {
@@ -310,6 +264,58 @@ function Scene(props: ModelViewProps) {
       propsRef.current.onLoaded({ ms: performance.now() - pr.t0, triangles: pr.tris })
     }
   }, 1)
+
+  // doctor tools (ANN-85): the model's adapter. Points travel as LPS mm through manifest.lps_to_gltf.
+  useEffect(() => {
+    const ref = props.apiRef
+    if (!engine || !ref) return
+    const el = gl.domElement
+    const M = propsRef.current.lpsToGltf
+    const api: ModelApi = {
+      canvas: () => el,
+      pick(clientX, clientY) {
+        const rect = el.getBoundingClientRect()
+        const dpr = gl.getPixelRatio()
+        const x = (clientX - rect.left) * dpr, y = (clientY - rect.top) * dpr
+        const idx = engine.pick(x, y)
+        if (idx < 0) return null
+        const p = engine.surfacePoint(idx, x, y)
+        return p ? { lps: gltfToLps(M, [p.x, p.y, p.z]) } : null
+      },
+      project(points) {
+        const out = []
+        for (const lps of points) {
+          const g = lpsToGltf(M, lps)
+          const v = new THREE.Vector3(g[0], g[1], g[2]).project(camera)
+          if (v.z > 1 || v.z < -1) return []
+          out.push({ x: (v.x * 0.5 + 0.5) * el.clientWidth, y: (-v.y * 0.5 + 0.5) * el.clientHeight })
+        }
+        return [out]
+      },
+      capture() {
+        engine.render()
+        return el
+      },
+      getCamera: () => ({
+        position: camera.position.toArray() as Vec3,
+        target: (controls.current?.target ?? new THREE.Vector3()).toArray() as Vec3,
+        up: camera.up.toArray() as Vec3,
+      }),
+      setCamera(c) {
+        anim.current = null
+        camera.position.set(...c.position)
+        camera.up.set(...c.up)
+        controls.current?.target.set(...c.target)
+        camera.lookAt(new THREE.Vector3(...c.target))
+        controls.current?.update()
+        invalidate()
+      },
+    }
+    ref.current = api
+    return () => {
+      if (ref.current === api) ref.current = null
+    }
+  }, [engine, gl, camera, invalidate, props.apiRef])
 
   // keyboard: arrows orbit, + / - zoom (the view container is focusable)
   useEffect(() => {
@@ -367,7 +373,7 @@ function Scene(props: ModelViewProps) {
           engine.rebuild()
           invalidate()
         }
-        el.style.cursor = idx >= 0 ? (propsRef.current.tool === 'erase' || propsRef.current.measuring ? 'crosshair' : 'pointer') : 'grab'
+        el.style.cursor = propsRef.current.toolActive ? 'crosshair' : idx >= 0 ? (propsRef.current.tool === 'erase' ? 'crosshair' : 'pointer') : 'grab'
         propsRef.current.onHover(idx, last.clientX - rect.left, last.clientY - rect.top)
       })
     }
@@ -385,13 +391,8 @@ function Scene(props: ModelViewProps) {
       const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y)
       if (moved < 6 && performance.now() - down.t < 600) {
         const idx = pickAt(ev)
-        if (propsRef.current.measuring) {
-          if (idx >= 0) {
-            const rect = el.getBoundingClientRect()
-            const dpr = gl.getPixelRatio()
-            const p = engine.surfacePoint(idx, (ev.clientX - rect.left) * dpr, (ev.clientY - rect.top) * dpr)
-            if (p) propsRef.current.onMeasure(p)
-          }
+        if (propsRef.current.toolActive || (ev as PointerEvent & { ctvToolTap?: boolean }).ctvToolTap) {
+          // the doctor tools' overlay places the point
         } else if (propsRef.current.tool === 'erase') {
           if (idx >= 0) {
             const rect = el.getBoundingClientRect()
