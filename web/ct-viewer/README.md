@@ -48,6 +48,27 @@ npm test            # Playwright smoke and accessibility tests against `vite pre
 npm run screenshots # writes docs/ct_platform/results/img/S3_*.jpg
 ```
 
+## Latency engine (DW-2, ANN-83)
+
+Budget: a processed case opens in ≤ 1 s cached and ≤ 3 s cold on 4G (first 3D frame); view switch ≤ 200 ms; a
+pinned case opens offline. Measurements and method: [docs/ct_platform/results/latency_2026-12-11.md](../../docs/ct_platform/results/latency_2026-12-11.md).
+
+- **Timings**: `window.__ctvTimings` (`src/lib/timings.ts`) holds `manifestLoaded`, `firstVolumeFrame`, `fullVolumeFrame`,
+  `firstMeshFrame`, `slicesReady` (ms since navigation) and `viewSwitches`; each is also a `performance.mark` `ctv:<name>`.
+- **Harness**: `node tools/latency_harness.mjs --url <server> --job <id>` (cold/warm × none/Fast 4G/Slow 4G) against a case
+  made by `python scripts/make_latency_fixture.py` (the server's own preview and meshing code; reference masks or a phantom).
+- **Progressive volume**: the server publishes `ct_small.nii.gz` (≤ 128 voxels per axis, ≤ 1 M voxels) with the preview;
+  the 3D volume renders it first and swaps in `ct_render` when that arrives.
+- **Caching**: JSON documents carry `file_versions` (content hashes); the viewer requests files as `<name>?v=<hash>`, which
+  the server answers `Cache-Control: private, max-age=31536000, immutable` (`src/lib/fetchCache.ts`,
+  `src/emgmirror/ctapp/http_cache.py`). Documents are revalidated; API answers stay `no-store`.
+- **Prefetch**: after the home screen or a case is shown, the manifest and small volume of the 3 most recent cases are
+  fetched at low priority (`src/lib/prefetch.ts`; `GET /api/cases` when `/api/config` has `case_library: true`).
+- **Pin for OR**: `src/lib/pin.ts` (`pinCase`, `unpinCase`, `isPinned`, `listPinned`; stable API, documented in the file)
+  and the service worker `public/sw.js`. Caches are per signed-in user; deleting a case removes its pin.
+- **Tests**: `tests/latency.spec.ts` (budget with `LATENCY_SLACK`, default 3 for software WebGL; offline; delete; user change;
+  prefetch).
+
 ## Input: the result folder
 
 `manifest.json` version 1 from the S2 mesher (`src/emgmirror/ctmesh/`), plus `ct.nii.gz` and `labels.nii.gz`.

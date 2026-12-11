@@ -1,5 +1,7 @@
 // Result-folder contract (S2 manifest version 1) and helpers.
 
+import { mark } from './timings'
+
 export type System = 'skeleton' | 'organs' | 'vessels' | 'muscles' | 'other'
 export type MaterialKind = 'bone' | 'artery' | 'vein' | 'organ' | 'muscle'
 
@@ -119,7 +121,9 @@ export interface Manifest {
   structures: StructureEntry[]
   /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
   combined?: { web: string; print?: string }
-  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; image?: string }
+  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; ct_small?: string; image?: string }
+  /** Content hash of each result file, added by the upload server (DW-2): request `<file>?v=<hash>` (immutable). */
+  file_versions?: Record<string, string>
   /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray. */
   kind?: string
   /** X-ray results (`kind: "xray_2d"`): the display image file, its size, and the reference-anatomy note. */
@@ -179,7 +183,9 @@ export interface Preview {
   modality?: string
   /** `ct_render` is a display-only, block-averaged copy (at most 256 voxels per axis) for the 3D volume render.
    * `ct_preview` (large scans only) is a display copy of at most 512 voxels per axis for the slice views. */
-  volumes: { ct: string; ct_render?: string; ct_preview?: string }
+  volumes: { ct: string; ct_render?: string; ct_preview?: string; ct_small?: string }
+  /** Content hash of each result file (DW-2), as in {@link Manifest.file_versions}. */
+  file_versions?: Record<string, string>
   grid?: Record<string, unknown>
   render_volume?: Record<string, unknown>
   intake?: Record<string, unknown> | null
@@ -289,6 +295,7 @@ export async function loadManifest(base: string): Promise<Manifest> {
   if (!r.ok) throw new Error(`Could not read the result (manifest.json: HTTP ${r.status}).`)
   const m = (await r.json()) as Manifest
   if (m.version !== 1) throw new Error(`This result uses format version ${m.version}; this viewer reads version 1.`)
+  mark('manifestLoaded')
   return m
 }
 
@@ -297,6 +304,7 @@ export async function loadPreview(base: string): Promise<Preview> {
   if (!r.ok) throw new Error(`Could not read the result (preview.json: HTTP ${r.status}).`)
   const p = (await r.json()) as Preview
   if (p.version !== 1 || p.stage !== 'preview' || typeof p.volumes?.ct !== 'string') throw new Error('The preview does not match the supported format.')
+  mark('manifestLoaded')
   return p
 }
 

@@ -16,7 +16,11 @@ import { COPY } from './ui/copy'
 import { defaultOpacity } from './lib/appearance'
 import { LABEL_STATUS } from './lib/build'
 import { modelHash } from './lib/hash'
-import { builtAssets, offlineUrls, registerSW, saveOffline } from './lib/offline'
+import { builtAssets, offlineUrls, registerSW, saveStaticOffline } from './lib/offline'
+import { fetchBuffer, versioned } from './lib/fetchCache'
+import { mark, timeViewSwitch } from './lib/timings'
+import { isPinned, pinCase, rememberRecent, syncOwner, unpinCase } from './lib/pin'
+import { prefetchWhenIdle } from './lib/prefetch'
 import { isApproved, loadRecord, saveRecord, versionOf, type AuditEvent, type Edit, type ReviewRecord, type Reviewer } from './review/review'
 import ReviewPanel from './review/ReviewPanel'
 import StatusBar from './ui/StatusBar'
@@ -30,7 +34,9 @@ import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
 import XrayResult from './xray/XrayResult'
 
-const ModelView = lazy(() => import('./model/ModelView'))
+// DW-2: the 3D model's code starts loading with the page (not after the manifest), in parallel with the data
+const modelViewChunk = new URLSearchParams(location.search).has('result') ? import('./model/ModelView') : null
+const ModelView = lazy(() => modelViewChunk ?? import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
 const ObliqueView = lazy(() => import('./slices/ObliqueView'))
 const VolumeView = lazy(() => import('./volume/VolumeView'))
@@ -84,7 +90,7 @@ export default function App() {
   const [volClip, setVolClip] = useState<VolumeClip>({ on: false, depth: 0, azimuth: 180, elevation: 0 })
   const [volView, setVolView] = useState<{ name: ViewPreset; seq: number }>({ name: 'anterior', seq: 0 })
   const [volZoom, setVolZoom] = useState({ factor: 1, seq: 0 })
-  const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
+  const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string; ms?: number }>({ loading: false })
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [structures, setStructures] = useState<Structure[]>([])
@@ -201,20 +207,24 @@ export default function App() {
     let live = true
     ;(async () => {
       let st: JobStatus | null = null
+      // DW-2: the job status and the manifest are requested together (one round trip, not two); the manifest
+      // is used only when the job is done (while it runs, result/manifest.json may be the mesher's unfinished file)
+      const early = loadManifest(base).then(
+        (m) => ({ m, e: null as unknown }),
+        (e) => ({ m: null as Manifest | null, e: e as unknown }),
+      )
       if (job) {
         st = await loadJob(job).catch(() => null)
         if (live) setJobStatus(st)
       }
       let manifestError: unknown = null
-      // while a job runs, result/manifest.json may be the mesher's unfinished file: wait for "done"
       if (!st || st.state === 'done') {
-        try {
-          const m = await loadManifest(base)
+        const { m, e } = await early
+        if (m) {
           if (live) applyManifest(m)
           return
-        } catch (e) {
-          manifestError = e
         }
+        manifestError = e
       }
       try {
         const p = await loadPreview(base)
@@ -285,10 +295,12 @@ export default function App() {
 
   // a job polled without a preview (opened while queued, or after a retry): open the preview once it is published
   useEffect(() => {
-    if (!job || manifest || preview || !jobStatus?.preview?.ready || previewLoading.current) return
+    // a finished job opens its manifest (first effect): loading the preview too would switch the tab after it
+    if (!job || manifest || preview || !jobStatus?.preview?.ready || jobStatus.state === 'done' || previewLoading.current) return
     previewLoading.current = true
     loadPreview(base)
       .then((p) => {
+        if (finalApplied.current) return
         setPreview(p)
         if (scanInfo(null, p).classification === '2d_multislice') {
           setTab('slices')
@@ -332,7 +344,7 @@ export default function App() {
   // version of the result as delivered, then the review record for it
   useEffect(() => {
     if (!hasModel(manifest)) return
-    modelHash(join(base, 'manifest.json'), join(base, manifest.combined.web))
+    modelHash(join(base, 'manifest.json'), versioned(base, manifest.combined.web, manifest.file_versions))
       .then((h) => setRecord(loadRecord(h)))
       .catch(() => setRecord(null))
   }, [manifest, base])
@@ -351,7 +363,7 @@ export default function App() {
   useEffect(() => {
     if (!modelReady || !manifest || volume) return
     const prev = manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'
-    loadVolume(join(base, prev), lowPower ? 192 : 256)
+    loadVolume(versioned(base, prev, manifest.file_versions), lowPower ? 192 : 256)
       .then(setVolume)
       .catch(() => setVolume(null))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -361,13 +373,14 @@ export default function App() {
   useEffect(() => {
     if (tab !== 'slices' || sliceMode !== 'oblique' || fullVolume || !manifest) return
     // capped at 512 voxels per axis either way: a large scan's display copy saves downloading the full volume
-    loadVolume(join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'), lowPower ? 256 : 512)
+    loadVolume(versioned(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz', manifest.file_versions), lowPower ? 256 : 512)
       .then(setFullVolume)
       .catch(() => undefined)
   }, [tab, sliceMode, fullVolume, manifest, base, lowPower])
 
   const onLoaded = useCallback((info: { ms: number; triangles: number }) => {
     setModelReady(true)
+    mark('firstMeshFrame')
     performance.mark('ctv-model-ready')
     const total = performance.measure('ctv-load', 'ctv-start', 'ctv-model-ready').duration
     setLoadInfo({ ms: total, triangles: info.triangles })
@@ -377,6 +390,7 @@ export default function App() {
 
   const onDraftLoaded = useCallback((info: { ms: number; triangles: number }) => {
     setModelReady(true)
+    mark('firstMeshFrame')
     ;(window as unknown as { __ctvDraft: unknown }).__ctvDraft = { triangles: info.triangles }
   }, [])
 
@@ -386,6 +400,11 @@ export default function App() {
       // first rendered volume frame, in ms since the page started loading (tests and reports read this)
       ;(window as unknown as { __ctvVolume: unknown }).__ctvVolume = { readyMs: performance.now(), loadMs: s.ms }
     }
+  }, [])
+
+  const onSliceStatus = useCallback((s: { loading: boolean; error?: string }) => {
+    setSliceStatus(s)
+    if (!s.loading && !s.error) mark('slicesReady')
   }, [])
 
   const onPick = useCallback(
@@ -475,12 +494,15 @@ export default function App() {
     const files = ['manifest.json', ...(hasModel(manifest) ? [manifest.combined.web] : []), v.ct ?? 'ct.nii.gz', v.labels ?? 'labels.nii.gz', ...(v.ct_preview ? [v.ct_preview] : []), ...(v.labels_preview ? [v.labels_preview] : [])].map((f) => join(base, f))
     setSaveState(COPY.savingOffline(0, files.length))
     try {
-      const urls = [...new Set([...offlineUrls(files), ...(await builtAssets())])]
-      const r = await saveOffline(urls, (d, t) => setSaveState(COPY.savingOffline(d, t)))
-      if (r.failed.length) throw new Error(`${r.failed.length} files failed`)
-      setSavedAt(r.time)
+      const progress = (d: number, t: number) => setSaveState(COPY.savingOffline(d, t))
+      // an upload is pinned per signed-in user (DW-2 lib/pin.ts); a static sample folder is not user data
+      if (deleteTarget) await pinCase(deleteTarget, { onProgress: progress })
+      else await saveStaticOffline([...new Set([...offlineUrls(files), ...(await builtAssets())])], progress)
+      const time = new Date().toISOString()
+      setSavedAt(time)
+      if (deleteTarget) setPinned(true)
       try {
-        localStorage.setItem(offlineKey, r.time)
+        localStorage.setItem(offlineKey, time)
       } catch {
         /* storage unavailable */
       }
@@ -490,16 +512,53 @@ export default function App() {
     }
   }
 
+  // DW-2 "Pin for OR": keep this upload on the device so it opens with the network down
+  const [pinned, setPinned] = useState(false)
+  const [pinBusy, setPinBusy] = useState<string | null>(null)
+  useEffect(() => {
+    if (!deleteTarget) return
+    void syncOwner().then(() => isPinned(deleteTarget).then(setPinned))
+  }, [deleteTarget])
+  const togglePin = async () => {
+    if (!deleteTarget) return
+    setPinBusy(COPY.pinning(0, 1))
+    try {
+      if (pinned) {
+        await unpinCase(deleteTarget)
+        setPinned(false)
+        setAnnounce(COPY.unpinned)
+      } else {
+        await pinCase(deleteTarget, { onProgress: (d, t) => setPinBusy(COPY.pinning(d, t)) })
+        setPinned(true)
+        setAnnounce(COPY.pinned)
+      }
+      setPinBusy(null)
+    } catch (e) {
+      setPinBusy(COPY.pinFailed((e as Error).message))
+    }
+  }
+  // remember opened uploads (prefetch source) and, once this case is on screen, prefetch the next ones
+  const firstFrame = modelReady || (!!volStatus.ms && !volStatus.loading)
+  useEffect(() => {
+    if (!deleteTarget || !firstFrame) return
+    rememberRecent(deleteTarget)
+    prefetchWhenIdle(deleteTarget)
+  }, [deleteTarget, firstFrame])
+
   const visibleList = useMemo(() => effStates.map((s) => s.visible), [effStates])
   const hovered = hover.index >= 0 ? structures[hover.index] : null
   const sel = selected >= 0 ? structures[selected] : null
-  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct_preview ?? preview.volumes.ct) : ''
+  // DW-2: content-versioned URLs (immutable in the browser cache) when the server lists file hashes
+  const fv = manifest?.file_versions ?? preview?.file_versions
+  const ctUrl = manifest ? versioned(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz', fv) : preview ? versioned(base, preview.volumes.ct_preview ?? preview.volumes.ct, fv) : ''
   // the 3D volume prefers the display-only block-averaged copy: a fraction of the download and GPU memory
   // (a volume-only manifest does not list the render copy the preview published: keep using it)
-  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest
-    ? { ...(preview?.volumes.ct_render ? { ct_render: preview.volumes.ct_render } : {}), ...(manifest.volumes ?? {}) }
+  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string; ct_small?: string } | null = manifest
+    ? { ...(preview?.volumes.ct_render ? { ct_render: preview.volumes.ct_render } : {}), ...(preview?.volumes.ct_small ? { ct_small: preview.volumes.ct_small } : {}), ...(manifest.volumes ?? {}) }
     : (preview?.volumes ?? null)
-  const renderUrl = renderVols ? join(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz') : ''
+  const renderUrl = renderVols ? versioned(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz', fv) : ''
+  // DW-2 progressive volume: the small copy renders first, then the render volume replaces it
+  const smallUrl = renderVols?.ct_small ? versioned(base, renderVols.ct_small, fv) : null
   const scan = useMemo(() => scanInfo(manifest, preview), [manifest, preview])
   const link = useLinkedPosition(manifest, preview)
   const volumeIsCT = scan.ct
@@ -514,6 +573,11 @@ export default function App() {
   const shownDraft = !manifest && !modelFailed && hasModel(draft) ? draft : null
   const meshManifest = manifest ?? shownDraft
   const meshBase = manifest ? base : join(base, DRAFT_DIR)
+  const glbUrl = hasModel(meshManifest) ? versioned(meshBase, meshManifest.combined.web, meshManifest.file_versions) : null
+  // DW-2: start downloading the model as soon as the manifest names it (the 3D view reads the same download)
+  useEffect(() => {
+    if (glbUrl) fetchBuffer(glbUrl).catch(() => undefined)
+  }, [glbUrl])
   // the full-quality pass failed: the draft's structures leave with it (the failure panel explains what happened)
   useEffect(() => {
     if (!modelFailed || !draft) return
@@ -527,7 +591,7 @@ export default function App() {
   const jobOnly = !!job && !manifest && !preview && !!jobStatus && jobStatus.state !== 'done'
   // volume-only results have no labels unless the manifest lists them
   const labelsFile = manifest ? (manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? (scan.volumeOnly ? null : 'labels.nii.gz')) : null
-  const labelsUrl = labelsFile ? join(base, labelsFile) : null
+  const labelsUrl = labelsFile ? versioned(base, labelsFile, fv) : null
 
   // non-CT scans: contrast starts from the result's display window hints, or the data range once loaded
   const [autoWin, setAutoWin] = useState<WindowState | null>(null)
@@ -609,7 +673,10 @@ export default function App() {
           <span className="brand-name">{COPY.product}</span>
         </div>
         <nav className="tabs" role="tablist" aria-label={COPY.viewsLabel}>
-          <button role="tab" aria-selected={tab === 'model'} aria-controls="main" onClick={() => setTab('model')}>
+          <button role="tab" aria-selected={tab === 'model'} aria-controls="main" onClick={() => {
+            timeViewSwitch(tab, 'model')
+            setTab('model')
+          }}>
             {COPY.tabModel}
           </button>
           <button
@@ -617,6 +684,7 @@ export default function App() {
             aria-selected={tab === 'slices'}
             aria-controls="main"
             onClick={() => {
+              timeViewSwitch(tab, 'slices')
               setTab('slices')
               setSlicesOpened(true)
             }}
@@ -628,6 +696,7 @@ export default function App() {
             aria-selected={tab === 'volume'}
             aria-controls="main"
             onClick={() => {
+              timeViewSwitch(tab, 'volume')
               setTab('volume')
               setVolumeOpened(true)
             }}
@@ -643,6 +712,16 @@ export default function App() {
             <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!modelOk}>
               {COPY.downloads}
             </button>
+          )}
+          {deleteTarget && !reference && (manifest || preview) && (
+            <button className="ghost" onClick={() => void togglePin()} aria-pressed={pinned} disabled={!!pinBusy && !pinBusy.startsWith(COPY.pinFailedPrefix)} title={COPY.pinTitle} data-testid="pin-case">
+              {pinned ? COPY.unpinButton : COPY.pinButton}
+            </button>
+          )}
+          {pinBusy && (
+            <span className="pin-status" role="status" data-testid="pin-status">
+              {pinBusy}
+            </span>
           )}
           {deleteTarget && !reference && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
           <a className="new-scan" href="/">
@@ -813,7 +892,7 @@ export default function App() {
               <Suspense fallback={null}>
                 <ModelView
                   key={manifest ? 'final' : 'draft'}
-                  glbUrl={join(meshBase, meshManifest.combined.web)}
+                  glbUrl={glbUrl!}
                   structures={structures}
                   states={effStates}
                   volume={volume}
@@ -1020,6 +1099,7 @@ export default function App() {
               <Suspense fallback={null}>
                 <VolumeView
                   url={renderUrl}
+                  smallUrl={smallUrl}
                   ct={volumeIsCT}
                   range={scan.range}
                   preset={volPreset}
@@ -1116,7 +1196,7 @@ export default function App() {
                   dark={dark}
                   zoomSeq={zoomSeq}
                   focusPointLps={findingFocus}
-                  onStatus={setSliceStatus}
+                  onStatus={onSliceStatus}
                   ct={volumeIsCT}
                   linkPoint={link.point}
                   onCrosshair={link.fromSlices}
