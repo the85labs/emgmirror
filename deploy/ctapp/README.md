@@ -44,7 +44,10 @@ sign-in). The app side is in place:
   Without an identity every job route and `/results/...` file answers 401; another user's job answers 404.
   The viewer app and the public demo stay public. `CTAPP_OWNER_SALT` salts the stored `owner_id` hash.
 - **Development:** `CTAPP_DEV=1` runs without the proxy as one fixed local user and refuses any non-localhost
-  host (`python -m emgmirror.ctapp.server` binds 127.0.0.1 in this mode).
+  host (`python -m emgmirror.ctapp.server` binds 127.0.0.1 in this mode). "Localhost" is the socket address, not
+  the `Host` header. Requests a local tunnel relays (`CF-Connecting-IP`, `X-Forwarded-For`, ...) are refused in dev
+  mode unless `CTAPP_DEV_TUNNEL=1` is also set: a supervised-demo opt-in that prints a warning at startup
+  (`docs/ct_platform/DEMO_003_RUNBOOK.md`). Never use either flag in a hosted deployment.
 - **Delete:** `DELETE /api/jobs/{job}` (the "Delete upload" button) removes the whole job of any kind, stopping
   its worker if it is running, and returns `deleted_at`.
 - **Retention:** a background sweeper runs every `CTAPP_SWEEP_INTERVAL_S` (default 3600) and deletes jobs older

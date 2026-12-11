@@ -13,7 +13,9 @@ the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 Access (ANN-30, ``auth``): every job route (``/api/jobs...``) and every result file (``/results/{job}/...``)
 needs a signed-in user, asserted by the authenticating reverse proxy the server must sit behind; without one the
 answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
-runs without the proxy as a fixed local user and only on localhost. Job responses are ``Cache-Control: no-store``.
+runs without the proxy as a fixed local user and only on localhost (the socket address, not the ``Host`` header);
+requests a local tunnel relays (forwarding headers) need ``CTAPP_DEV_TUNNEL=1`` as well (Demo 003, ``auth``).
+Job responses are ``Cache-Control: no-store``.
 
 Deletion and retention (ANN-30): ``DELETE /api/jobs/{job}`` removes the whole job folder of any kind (stopping
 its worker first) and returns the deletion time. A background sweeper (every ``CTAPP_SWEEP_INTERVAL_S``, default
@@ -86,6 +88,7 @@ work: "queue.Queue[str]" = queue.Queue()
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
     _refuse_dev_on_public_host()
+    _warn_dev_tunnel()
     yield
 
 
@@ -833,8 +836,25 @@ def _process_job(job: str) -> None:
         from emgmirror.ctapp.failures import classify_exception
 
         failure = classify_exception(e, job)
-        _status(d, state="failed", **failure.status())
+        # an X-ray refused before routing still opens on the X-ray failure page, not in the CT viewer frame
+        kind = {"kind": "xray"} if _xray_failure(d, failure.message) else {}
+        _status(d, state="failed", **failure.status(), **kind)
         _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
+
+
+IMAGE_UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".heic", ".heif")
+
+
+def _xray_failure(d: Path, message: str) -> bool:
+    """A failed job is an X-ray when the upload was a PNG / JPEG / HEIC photo, or intake refused it with one of
+    its X-ray messages (a CT slice or a ZIP of several photos sent as an X-ray, an unreadable X-ray DICOM)."""
+    from emgmirror.ctapp import intake, modality
+
+    if any(up.name.lower().endswith(IMAGE_UPLOAD_SUFFIXES) for up in d.glob("upload.*")):
+        return True
+    known = {intake.XRAY_UNREADABLE, intake.XRAY_VOLUME_SLICE, intake.XRAY_MULTIPLE, intake.XRAY_NO_IMAGE,
+             intake.XRAY_HEIC, modality.XRAY_MESSAGE, modality.XRAY_VOLUME_MESSAGE}
+    return message in known or message.startswith("The image is too large")
 
 
 def _worker() -> None:
@@ -883,6 +903,9 @@ async def access_control(request: Request, call_next):
         return response
     if auth.dev_mode() and not auth.serving_on_loopback(request.scope):
         return JSONResponse({"detail": "Development mode serves localhost only."}, 403, headers=_NO_STORE)
+    if auth.dev_mode() and auth.forwarded(request.headers) and not auth.dev_tunnel():
+        # relayed from another machine (e.g. a Cloudflare tunnel): only with the explicit demo opt-in
+        return JSONResponse({"detail": DEV_TUNNEL_REFUSED}, 403, headers=_NO_STORE)
     user = auth.identity(request.headers)
     if user is None:
         return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
@@ -902,6 +925,10 @@ async def access_control(request: Request, call_next):
     if action:
         _audit(owner, job, action, status=response.status_code)
     return response
+
+
+DEV_TUNNEL_REFUSED = ("Development mode serves this computer only. To run a supervised demo through a tunnel, "
+                      "restart the server with CTAPP_DEV_TUNNEL=1 as well.")
 
 
 def _owner(request: Request) -> str:
@@ -1178,11 +1205,24 @@ def _refuse_dev_on_public_host() -> None:
         auth.check_bind_host(host)
 
 
+_TUNNEL_WARNED = {"done": False}
+
+
+def _warn_dev_tunnel() -> None:
+    """Print the ``CTAPP_DEV_TUNNEL=1`` banner (once per process) to stderr and stdout."""
+    banner = auth.startup_warning()
+    if banner and not _TUNNEL_WARNED["done"]:
+        _TUNNEL_WARNED["done"] = True
+        print(banner, file=sys.stderr, flush=True)
+        print(f"[ctapp] {auth.TUNNEL_WARNING}", flush=True)
+
+
 def main() -> None:
     import uvicorn
 
     host = os.environ.get("HOST", "127.0.0.1" if auth.dev_mode() else "0.0.0.0")
     auth.check_bind_host(host)
+    _warn_dev_tunnel()
     uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8080")))
 
 

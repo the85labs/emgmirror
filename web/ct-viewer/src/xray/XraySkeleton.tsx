@@ -171,8 +171,9 @@ export default function XraySkeleton(p: SkeletonProps) {
       renderer.domElement.style.width = `${width}px`
       renderer.domElement.style.height = `${height}px`
       camera.aspect = width / height
-      // shift the picture a little right and down: the badge sits in the top-left corner (D1)
-      camera.setViewOffset(width, height, -OFFSET[0] * width, -OFFSET[1] * height, width, height)
+      // shift the picture a little right and down: the badge sits in the top-left corner (D1). The downward shift
+      // follows the shorter side, so a tall phone view is not pushed half-empty at the top (Demo 003)
+      camera.setViewOffset(width, height, -OFFSET[0] * width, -OFFSET[1] * Math.min(width, height), width, height)
       camera.updateProjectionMatrix()
       w.render()
     }
@@ -340,8 +341,9 @@ function fit(w: World, box: THREE.Box3) {
   const cam = w.camera
   const vfov = THREE.MathUtils.degToRad(cam.fov)
   const hfov = 2 * Math.atan(Math.tan(vfov / 2) * cam.aspect)
-  // the region fills about half of the smaller dimension: some context, and room for the badge in the top-left corner
-  const dist = sphere.radius / Math.sin(Math.min(vfov, hfov) / 2) / 0.5
+  // the region fills about half of the smaller dimension: some context, and room for the badge in the top-left corner.
+  // A portrait phone screen is narrow: a little more (60%), or a hand or wrist ends up a small patch (Demo 003)
+  const dist = sphere.radius / Math.sin(Math.min(vfov, hfov) / 2) / (cam.aspect < 0.8 ? 0.6 : 0.5)
   cam.position.copy(sphere.center).addScaledVector(dir.normalize(), dist)
   cam.up.set(0, 1, 0)
   cam.near = Math.max(0.005, dist / 100)

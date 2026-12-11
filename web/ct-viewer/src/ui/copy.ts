@@ -365,6 +365,17 @@ export const XRAY_COPY = {
   chosenFromFile: 'Region chosen by: from the file, confirmed by you',
   historyTitle: 'Changes',
   uploadAnother: 'Upload another X-ray',
+  // the X-ray result page while it opens, and when the X-ray could not be used (Demo 003)
+  opening: 'Opening your X-ray…',
+  failedTitle: "We couldn't use this X-ray",
+  failedNote: 'Nothing was placed on the reference skeleton. You can upload another X-ray or a clearer photo of the film.',
+  frameLabel: '2D X-ray',
+  frameNote: 'For research and education only.',
+  // the X-ray entry on the upload page (upload/xrayEntry.ts)
+  entryButton: 'Upload X-ray',
+  entryTitle: 'X-ray photo or image',
+  entrySub: 'A photo of an X-ray film taken with your phone, or a PNG or JPEG of an X-ray. You choose the body area; it is shown on a reference skeleton.',
+  entryHint: 'Have an X-ray or a photo of an X-ray film? Read the notice below, then tap Upload X-ray.',
   // E. failure and edge states (server messages; keep identical to the server copy)
   e1UnknownRegion: "We couldn't tell which part of the body this X-ray shows. Please choose it.",
   e2OutOfMvp: "We can't place this type of X-ray on the 3D body yet. You can still view the image.",

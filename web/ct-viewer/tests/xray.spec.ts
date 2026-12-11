@@ -58,7 +58,7 @@ test('choosing an X-ray shows the warning before uploading, then uploads under a
   await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill({ json: { state: 'running', step: 'reading' } }))
   await page.goto('./')
   await acceptNotice(page)
-  await expect(page.locator('input[type=file]:not([webkitdirectory])')).toHaveAttribute('accept', /\.dcm.*\.png.*\.jpg.*\.jpeg/)
+  await expect(page.locator('input[type=file][multiple]:not([webkitdirectory])')).toHaveAttribute('accept', /\.dcm.*\.png.*\.jpg.*\.jpeg/)
 
   // "Choose another file" goes back without uploading
   let chooser = page.waitForEvent('filechooser')

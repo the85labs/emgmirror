@@ -16,6 +16,7 @@ import {
   type BurnedIn,
   type DicomImage,
 } from '../lib/redact'
+import { encodeGreyPng, rgbaToGrey } from '../lib/png'
 import './redact.css'
 
 /** ANN-78: the exact instruction. The user covers what they see; nothing is searched for or found for them. */
@@ -53,21 +54,54 @@ async function loadSource(file: File): Promise<{ src: Source; burnedIn: BurnedIn
   return { src: { kind: 'bitmap', W: bitmap.width, H: bitmap.height, bitmap }, burnedIn: 'unknown' }
 }
 
+/**
+ * Long side, in pixels, of the PNG sent for a photo or image (Demo 003). A phone photo is 12 MP or more: as an RGBA
+ * PNG that is 6-20 MB, too slow over a phone connection and a tunnel, and more than the display needs (the server
+ * shows at most 4096 px, in greyscale). Larger images are scaled down and sent as an 8-bit greyscale PNG (about a
+ * third of the bytes; the server converts every PNG / JPEG X-ray to greyscale anyway). Smaller images are sent at
+ * their own size and colour, as before.
+ */
+export const UPLOAD_MAX_LONG_SIDE = 2560
+
+/** Upload size for a `W` x `H` image: scaled so the long side is at most `UPLOAD_MAX_LONG_SIDE`. */
+export function uploadSize(W: number, H: number): { w: number; h: number; scale: number } {
+  const scale = Math.min(1, UPLOAD_MAX_LONG_SIDE / Math.max(W, H))
+  return scale < 1 ? { w: Math.max(1, Math.round(W * scale)), h: Math.max(1, Math.round(H * scale)), scale } : { w: W, h: H, scale: 1 }
+}
+
 /** The bytes that are uploaded: only the covered image. PNG / JPEG become a new PNG (no EXIF or text chunks). */
 export async function redactedUpload(src: Source, boxes: Box[]): Promise<{ blob: Blob; name: string }> {
   if (src.kind === 'dicom') {
     const out = redactDicom(src.bytes, src.info, boxes)
     return { blob: new Blob([out as BlobPart], { type: 'application/dicom' }), name: 'xray.dcm' }
   }
-  const canvas = document.createElement('canvas')
-  canvas.width = src.W
-  canvas.height = src.H
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-  ctx.drawImage(src.bitmap, 0, 0)
-  const img = ctx.getImageData(0, 0, src.W, src.H)
-  blackoutRGBA(img.data, src.W, src.H, boxes)
-  ctx.putImageData(img, 0, 0)
-  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'))
+  // cover at full size first, so scaling down can never blend covered pixels into the picture
+  const full = document.createElement('canvas')
+  full.width = src.W
+  full.height = src.H
+  const fctx = full.getContext('2d', { willReadFrequently: true })!
+  fctx.drawImage(src.bitmap, 0, 0)
+  const fimg = fctx.getImageData(0, 0, src.W, src.H)
+  blackoutRGBA(fimg.data, src.W, src.H, boxes)
+  fctx.putImageData(fimg, 0, 0)
+  const { w: W, h: H, scale } = uploadSize(src.W, src.H)
+  if (scale < 1) {
+    const small = document.createElement('canvas')
+    small.width = W
+    small.height = H
+    const ctx = small.getContext('2d', { willReadFrequently: true })!
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(full, 0, 0, W, H)
+    const img = ctx.getImageData(0, 0, W, H)
+    // and again at the upload size, so every pixel a box touches is solid black (left / top edges round down,
+    // right / bottom edges up), not a grey blend at the box edge
+    blackoutRGBA(img.data, W, H, boxes.map((b) => ({ x: b.x * scale, y: b.y * scale, w: b.w * scale, h: b.h * scale })))
+    full.width = full.height = 0 // free both canvases early (phones)
+    small.width = small.height = 0
+    const png = encodeGreyPng(rgbaToGrey(img.data, W, H), W, H)
+    return { blob: new Blob([png as BlobPart], { type: 'image/png' }), name: 'xray.png' }
+  }
+  const blob = await new Promise<Blob | null>((res) => full.toBlob(res, 'image/png'))
   if (!blob) throw new Error("The image couldn't be prepared for upload. Try a smaller image, or export it as PNG.")
   return { blob, name: 'xray.png' }
 }
