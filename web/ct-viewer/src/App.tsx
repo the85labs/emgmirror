@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { DRAFT_DIR, hasModel, join, loadAnalysis, loadDraft, meshSource, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
+import { DRAFT_DIR, hasModel, isCT, join, loadAnalysis, loadDraft, meshSource, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
 import { loadVolume, type VolumeResult } from './lib/volume'
 import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
@@ -249,7 +249,8 @@ export default function App() {
       loadManifest(base)
         .then((m) => {
           applyManifest(m)
-          setAnnounce(draft ? COPY.modelReplacedDraft : COPY.modelArrived)
+          if (isCT(m.modality)) setAnnounce(draft ? COPY.modelReplacedDraft : COPY.modelArrived)
+          else if (hasModel(m)) setAnnounce(draft ? COPY.modelReplacedDraftMr : COPY.modelArrivedMr)
         })
         .catch((e) => setError(String(e?.message ?? e)))
       return
@@ -270,7 +271,7 @@ export default function App() {
     const s = normalise(d).map((x) => ({ ...x, volumeMl: null, areaCm2: null, qc: {}, files: {} }))
     setStructures(s)
     setStates(s.map((x) => ({ visible: !/^(body_|skin|subcutaneous_fat|torso_fat)/.test(x.id), opacity: defaultOpacity(x.material, x.id) })))
-    setAnnounce(COPY.draftArrived)
+    setAnnounce(isCT(d.modality) ? COPY.draftArrived : COPY.draftArrivedMr)
   }, [])
 
   useEffect(() => {
@@ -504,8 +505,11 @@ export default function App() {
   const link = useLinkedPosition(manifest, preview)
   const volumeIsCT = scan.ct
   const modelOk = hasModel(manifest)
-  // no model will come: a volume-only result, or a non-CT scan still in preview
-  const noModel = scan.volumeOnly || (!manifest && !!preview && !scan.ct)
+  // no model will come: a volume-only result, or a non-CT scan whose preview announces no model (ANN-84: a
+  // volumetric MRI series gets one)
+  const noModel = scan.volumeOnly || (!manifest && !!preview && !scan.modelPlanned)
+  // an MRI scan with a 3D model, built or still processing (ANN-84): MR wording instead of CT / bone wording
+  const mrModel = !scan.ct && !noModel
   const fromUpload = !!job || base.startsWith('/results/')
   // footer wording follows where the meshes come from; an upload still in preview will get ours
   const shapesFrom = manifest ? meshSource(manifest) : preview ? 'pipeline' : 'unknown'
@@ -670,9 +674,14 @@ export default function App() {
           !manifest &&
           preview && (
             <p className="source-note" role="note">
-              {modelFailed ? COPY.modelFailed : shownDraft ? COPY.draftLabel : COPY.modelPendingSidebar}
+              {modelFailed ? COPY.modelFailed : shownDraft ? (mrModel ? COPY.draftLabelMr : COPY.draftLabel) : COPY.modelPendingSidebar}
             </p>
           )
+        )}
+        {mrModel && (manifest || shownDraft) && (
+          <p className="source-note" role="note" data-testid="mr-model-note">
+            <strong>{COPY.mrModelBadge}.</strong> {COPY.mrModelNote}
+          </p>
         )}
         {manifest?.source?.segmentation_kind && (
           <p className="source-note" role="note">
@@ -802,9 +811,9 @@ export default function App() {
                     <Range label={COPY.boxAxis[ax][1]} value={clip.box[ax][1]} min={0} max={1} step={0.005} onChange={(v) => setClip((c) => ({ ...c, box: { ...c.box, [ax]: [c.box[ax][0], Math.max(v, c.box[ax][0] + 0.02)] } }))} fmt={(v) => `${Math.round(v * 100)}%`} />
                   </div>
                 ))}
-              <Range label={COPY.ctOnCut} value={ctOpacity} min={0} max={1} step={0.01} onChange={setCtOpacity} fmt={(v) => (v < 0.01 ? COPY.off : `${Math.round(v * 100)}%`)} />
+              <Range label={volumeIsCT ? COPY.ctOnCut : COPY.scanOnCut} value={ctOpacity} min={0} max={1} step={0.01} onChange={setCtOpacity} fmt={(v) => (v < 0.01 ? COPY.off : `${Math.round(v * 100)}%`)} />
               {windowSelect}
-              {!volume && <span className="hint">{COPY.ctLoading}</span>}
+              {!volume && <span className="hint">{volumeIsCT ? COPY.ctLoading : COPY.scanLoading}</span>}
             </div>
           )}
 
@@ -876,7 +885,12 @@ export default function App() {
             )}
             {shownDraft && (
               <div className="draft-label" role="status" data-testid="draft-label">
-                {COPY.draftLabel}
+                {mrModel ? COPY.draftLabelMr : COPY.draftLabel}
+              </div>
+            )}
+            {mrModel && modelOk && (
+              <div className="draft-label" role="note" data-testid="mr-model-badge">
+                {COPY.mrModelBadge}
               </div>
             )}
             {!manifest && preview && !noModel && !shownDraft && (
@@ -886,9 +900,11 @@ export default function App() {
                   <JobFailed job={job} status={jobStatus} title={COPY.modelFailed} note={COPY.modelFailedNote} onRetried={onRetried} />
                 ) : (
                   <>
-                    <p className="mp-title">{COPY.modelPending}</p>
-                    {jobStatus?.step && COPY.modelPendingStep[jobStatus.step] && <p className="mp-step">{COPY.modelPendingStep[jobStatus.step]}</p>}
-                    <p>{COPY.modelPendingNote}</p>
+                    <p className="mp-title">{mrModel ? COPY.modelPendingMr : COPY.modelPending}</p>
+                    {jobStatus?.step && (mrModel ? COPY.modelPendingStepMr : COPY.modelPendingStep)[jobStatus.step] && (
+                      <p className="mp-step">{(mrModel ? COPY.modelPendingStepMr : COPY.modelPendingStep)[jobStatus.step]}</p>
+                    )}
+                    <p>{mrModel ? COPY.modelPendingNoteMr : COPY.modelPendingNote}</p>
                   </>
                 )}
                 <button
@@ -1053,7 +1069,7 @@ export default function App() {
           </div>
         </section>
 
-        <section className={`view slice-view ${tab === 'slices' ? '' : 'hidden'}`} aria-label={COPY.tabSlices}>
+        <section className={`view slice-view ${tab === 'slices' ? '' : 'hidden'}`} aria-label={volumeIsCT ? COPY.tabSlices : COPY.tabSlicesScan}>
           <div className="toolbar" role="toolbar" aria-label={COPY.sliceToolbar}>
             <div className="group" role="group" aria-label={COPY.layoutLabel}>
               {(['axial', 'coronal', 'sagittal', 'multi', 'oblique', 'render'] as SliceMode[]).map((m) => (
@@ -1151,7 +1167,7 @@ export default function App() {
         <p data-testid="notice" data-source={shapesFrom}>
           {!volumeIsCT ? (
             <>
-              <strong>{COPY.ruoShort}.</strong> {COPY.noticeVolumeOnly}
+              <strong>{COPY.ruoShort}.</strong> {mrModel ? COPY.noticeMrModel : COPY.noticeVolumeOnly}
             </>
           ) : LABEL_STATUS === 'research' ? (
             <>

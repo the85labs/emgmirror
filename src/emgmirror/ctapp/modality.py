@@ -3,8 +3,12 @@
 Decides how an upload is handled once intake has produced the canonical volume:
 
 * CT: the existing segmentation + meshing pipeline (unchanged).
-* MR: no segmentation; a volume-only result with data-driven display windows and a
-  volumetric / 2D multi-slice classification.
+* MR (ANN-84): a volumetric series (see :func:`classify_mr`) is segmented with TotalSegmentator ``total_mr``
+  (+ ``body_mr``; Apache-2.0, see ``ctseg.allowlist``) and meshed like CT (:func:`mr_model_plan`). A 2D
+  multi-slice ("thick-slice") series, or a volumetric one whose segmentation is unavailable or fails, gets a
+  volume-only result (:func:`write_volume_only_result`) with data-driven display windows; a failed or unavailable
+  segmentation adds a plain notice and never fails the job. MR results carry no HU wording: MR intensities are
+  arbitrary scanner units and their display windows come from the data.
 * X-ray (CR / DX DICOM, PNG, JPEG; ANN-65): no segmentation or meshing; a 2D display image with a
   ``kind: "xray_2d"`` manifest (:func:`write_xray_result`).
 
@@ -14,8 +18,11 @@ no modality, so the client may pass a hint (``modality=MR``); without one they a
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import os
+import re
 import shutil
 from pathlib import Path
 
@@ -34,6 +41,31 @@ XRAY_REFERENCE_NOTE = (
     "not the patient's own anatomy."
 )
 LIMITED_3D_WARNING = "Limited 3D: this series is not volumetric"
+# Units of MR intensities in the intake record and manifests. No "HU" wording on MR results (ANN-84).
+MR_INTENSITY_UNITS = "MR signal intensity (arbitrary scanner units)"
+
+# ANN-84: MR 3D reconstruction. ``CTAPP_MR_SEGMENTATION=0`` keeps every MR upload volume-only.
+MR_SEGMENTATION_ENV = "CTAPP_MR_SEGMENTATION"
+# ``minimal``: the base model (total_mr) plus body_mr only. The ``skeletal`` profile and MOOSE are CT-only, and
+# the planner schedules no region subtasks for MR (only total_mr and body_mr have open MR weights).
+MR_SEGMENTATION_PROFILE = "minimal"
+MR_MODELS = ("totalsegmentator:total_mr", "totalsegmentator:body_mr")
+MR_MODEL_LICENCE = "Apache-2.0"
+MR_MODEL_NOTE = (
+    "3D model built automatically from an MRI scan (TotalSegmentator total_mr). MRI models cover fewer "
+    "structures than CT models and can contain errors."
+)
+# Plain notices for a volumetric MR series that ends volume-only (shown next to the images).
+MR_NOTICE_UNAVAILABLE = (
+    "No 3D model: the MRI segmentation model is not available on this server. "
+    "The scan is shown as a 3D volume and as slices."
+)
+MR_NOTICE_FAILED = (
+    "No 3D model: automatic MRI segmentation did not finish for this scan. "
+    "The scan is shown as a 3D volume and as slices."
+)
+# Engine / QC text that mentions HU (CT units) is not carried into MR manifests.
+HU_WORDING = re.compile(r"\bHU\b|Hounsfield")
 
 # MR volumetric classifier: a series is "volumetric" when its slices are close to the in-plane
 # resolution and there are enough of them to form a 3D view. Otherwise it is "2d_multislice".
@@ -134,7 +166,7 @@ def annotate_intake(info: dict, modality: str, canonical: Path) -> dict:
     import SimpleITK as sitk
 
     image = sitk.ReadImage(str(canonical))
-    info["intensity_units"] = "MR signal intensity (arbitrary scanner units; not HU)"
+    info["intensity_units"] = MR_INTENSITY_UNITS
     info["mr_classification"] = classify_mr(image.GetSpacing(), image.GetSize())
     info["display_window_hints"] = window_hints(image)
     return info
@@ -201,23 +233,92 @@ def route_for(job_dir: Path) -> str:
     return modality
 
 
-def write_volume_only_result(job: str, job_dir: Path, volume: Path) -> dict:
+def _intake(job_dir: Path) -> dict:
+    f = job_dir / "intake.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def mr_segmentation_enabled() -> bool:
+    """``CTAPP_MR_SEGMENTATION`` (read per job): anything but 0 / false / no enables MR 3D reconstruction."""
+    return os.environ.get(MR_SEGMENTATION_ENV, "1").strip().lower() not in {"0", "false", "no"}
+
+
+def segmentation_engine_available() -> bool:
+    """True when the TotalSegmentator package can be imported by the segmentation subprocess."""
+    try:
+        return importlib.util.find_spec("totalsegmentator") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def mr_model_plan(job_dir: Path) -> dict:
+    """Whether an MR job gets a 3D model (ANN-84), from its intake record.
+
+    ``{"planned": bool, "status": ..., "reason": ..., "notice": str | None, "error_class": str | None}``:
+
+    * ``planned``     - volumetric series, enabled, engine importable: segment with total_mr and mesh.
+    * ``not_volumetric`` - a 2D multi-slice series: volume-only, with the "Limited 3D" notice.
+    * ``disabled``    - ``CTAPP_MR_SEGMENTATION=0``: volume-only, as before ANN-84.
+    * ``unavailable`` - the engine is not installed: volume-only with :data:`MR_NOTICE_UNAVAILABLE`.
+    """
+    classification = (_intake(job_dir).get("mr_classification") or {}).get("classification")
+    if classification != "volumetric":
+        return {"planned": False, "status": "not_volumetric", "notice": None, "error_class": None,
+                "reason": "This MR series is not volumetric (thick slices or too few slices), so no 3D model is "
+                          "built; it is shown as a volume and as slices."}
+    if not mr_segmentation_enabled():
+        return {"planned": False, "status": "disabled", "notice": None, "error_class": None,
+                "reason": "MR segmentation is switched off on this server; the scan is shown as a volume only."}
+    if not segmentation_engine_available():
+        return {"planned": False, "status": "unavailable", "notice": MR_NOTICE_UNAVAILABLE,
+                "error_class": "model_unavailable",
+                "reason": "The MR segmentation engine (TotalSegmentator) is not installed on this server."}
+    return {"planned": True, "status": "planned", "notice": None, "error_class": None,
+            "reason": "Volumetric MR series: segmented with TotalSegmentator total_mr and body_mr, then meshed."}
+
+
+def mr_failure_notice(error_class: str) -> str:
+    """The plain notice for a volumetric MR series whose segmentation or meshing did not finish."""
+    return MR_NOTICE_UNAVAILABLE if error_class == "model_unavailable" else MR_NOTICE_FAILED
+
+
+def without_hu_wording(items) -> list[str]:
+    """Drop strings that mention HU / Hounsfield (CT-only engine checks) from an MR warning list."""
+    return [w for w in (items or []) if isinstance(w, str) and not HU_WORDING.search(w)]
+
+
+def write_volume_only_result(job: str, job_dir: Path, volume: Path, *, segmentation: dict | None = None) -> dict:
     """Write ``result/`` with the canonical volume and a volume-only manifest (no segmentation, no meshes).
 
     The image is published under ``volumes.ct`` (the key the viewer loads) and ``volumes.image`` (a
-    modality-neutral alias pointing to the same file).
+    modality-neutral alias pointing to the same file). ``segmentation`` (ANN-84) records why an MR series has no
+    3D model: ``{"status", "reason", "notice"?, "error_class"?}``, e.g. from :func:`mr_model_plan` or a failed
+    total_mr run; its ``notice`` is shown with the images.
     """
     from emgmirror.ctmesh.geometry import AXES_NOTE, LPS_TO_GLTF
 
     res = job_dir / "result"
     res.mkdir(parents=True, exist_ok=True)
     shutil.copy2(volume, res / "ct.nii.gz")
-    info = json.loads((job_dir / "intake.json").read_text(encoding="utf-8"))
+    info = _intake(job_dir)
     modality = info.get("modality", "MR")
     classification = info.get("mr_classification")
     warnings = []
     if classification and classification.get("classification") != "volumetric":
         warnings.append(LIMITED_3D_WARNING)
+    seg = dict(segmentation or {})
+    if seg.get("notice"):
+        warnings.append(seg["notice"])
+    processing = {
+        "segmentation": "skipped",
+        "meshing": "skipped",
+        "reason": seg.get("reason") or f"{modality} uploads are shown as a volume only.",
+        "warnings": warnings,
+    }
+    if seg.get("status"):
+        processing["mr_model"] = {"status": seg["status"], "error_class": seg.get("error_class")}
+        if seg["status"] in ("failed", "unavailable"):
+            processing["segmentation"] = seg["status"]
     manifest = {
         "version": 1,
         "units": "m",
@@ -232,15 +333,37 @@ def write_volume_only_result(job: str, job_dir: Path, volume: Path) -> dict:
         "volumes": {"ct": "ct.nii.gz", "image": "ct.nii.gz"},
         "warnings": warnings,
         "intake": info,
-        "processing": {
-            "segmentation": "skipped",
-            "meshing": "skipped",
-            "reason": f"{modality} uploads are shown as a volume only; segmentation runs for CT.",
-            "warnings": warnings,
-        },
+        "processing": processing,
         "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
     }
-    (res / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    tmp = res / "manifest.json.tmp"
+    tmp.write_text(json.dumps(manifest), encoding="utf-8")
+    tmp.replace(res / "manifest.json")
+    return manifest
+
+
+def mr_model_fields(job_dir: Path, manifest: dict, *, draft: bool = False) -> dict:
+    """Make a meshed MR manifest (final or draft) honest about its modality (ANN-84), in place.
+
+    Sets ``modality: "MR"``, the classification, data-driven display windows and MR intensity units, records the
+    models and their licence, and removes HU wording that the CT-oriented engine checks put into warnings.
+    """
+    info = _intake(job_dir)
+    manifest["modality"] = "MR"
+    manifest["kind"] = "model"
+    manifest["classification"] = info.get("mr_classification")
+    manifest["display_window_hints"] = info.get("display_window_hints")
+    manifest["intensity_units"] = MR_INTENSITY_UNITS
+    manifest["model_note"] = MR_MODEL_NOTE
+    manifest["warnings"] = without_hu_wording(manifest.get("warnings"))
+    manifest.setdefault("volumes", {})["image"] = manifest.get("volumes", {}).get("ct", "ct.nii.gz")
+    if not draft:
+        proc = manifest.setdefault("processing", {})
+        proc["warnings"] = without_hu_wording(proc.get("warnings"))
+        proc["segmentation_models"] = [{"source": s, "licence": MR_MODEL_LICENCE} for s in MR_MODELS]
+        proc["mr_model"] = {"status": "built", "error_class": None}
+    manifest["study"] = {"study_date": None, "series_description": "Uploaded MR",
+                         "study_hash": (manifest.get("study") or {}).get("study_hash")}
     return manifest
 
 

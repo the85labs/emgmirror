@@ -65,7 +65,7 @@ function mrManifest(classification: 'volumetric' | '2d_multislice', warnings: st
     modality: 'MR',
     classification: { classification, rule: 'synthetic', measured: {} },
     display_window_hints: HINTS,
-    intensity_units: 'MR signal intensity (arbitrary scanner units; not HU)',
+    intensity_units: 'MR signal intensity (arbitrary scanner units)',
     structures: [],
     volumes: { ct: 'ct.nii.gz', image: 'ct.nii.gz' },
     warnings,

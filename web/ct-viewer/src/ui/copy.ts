@@ -168,7 +168,7 @@ export const COPY = {
 
   // volume-only results (MR and other non-CT scans): no segmentation, no 3D model, no HU
   noModel: 'No 3D model for this scan type',
-  noModelNote: '3D models are built from CT scans only. This scan is shown as a 3D volume and as slices.',
+  noModelNote: '3D models are built from CT scans and from volumetric MRI series. This scan is shown as a 3D volume and as slices.',
   noModelSidebar: 'This scan type is shown as images only. Nothing has been identified or labelled.',
   tabSlicesScan: 'Slices',
   loadingSlicesScan: 'Loading slices…',
@@ -180,6 +180,21 @@ export const COPY = {
   scanWarnings: 'Notices about this scan',
   noticeVolumeOnly:
     'Not for diagnosis, treatment or surgical planning. The scan is shown as recorded; nothing has been identified or labelled.',
+  // MRI 3D models (ANN-84): built automatically from a volumetric MRI series; no tissue-density wording
+  noticeMrModel:
+    'Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from an MRI scan and can contain errors. Measurements are approximate.',
+  mrModelBadge: 'Built from an MRI scan',
+  mrModelNote: 'MRI models find fewer structures than CT models and can contain errors. Compare them with the slices.',
+  modelPendingMr: '3D model processing…',
+  modelPendingNoteMr:
+    'Finding structures in the MRI scan and building the model can take a while. The 3D volume and the slices are ready now. This page updates by itself when the model is ready.',
+  modelPendingStepMr: { preview_ready: 'Starting', segmenting: 'Finding organs, bones and muscles', 'building 3D': 'Building the 3D model' } as Record<string, string>,
+  modelArrivedMr: '3D model ready. Open the 3D model tab to see it.',
+  draftLabelMr: 'Draft model (3 mm, coarse): full-quality model still processing.',
+  draftArrivedMr: 'Draft 3D model ready. Open the 3D model tab to see it.',
+  modelReplacedDraftMr: 'Full-quality 3D model ready. It has replaced the draft.',
+  scanOnCut: 'Scan on cut',
+  scanLoading: 'Loading the scan for the cut face…',
   processingVolumeOnly: 'No segmentation or 3D model was made for this scan type.',
 
   // labelling (build-time, see lib/build.ts)

@@ -663,7 +663,7 @@ def _handler_dicom_series(
         "available_series": alternatives,
         "intensity_units": (
             "HU from DICOM rescale slope/intercept" if modality == "CT"
-            else "MR signal intensity (arbitrary scanner units; not HU)"
+            else "MR signal intensity (arbitrary scanner units)"
         ),
         "dimensions_xyz": tuple(int(v) for v in image.GetSize()),
         "spacing_mm_xyz": tuple(float(v) for v in image.GetSpacing()),

@@ -139,8 +139,10 @@ export interface Manifest {
   stage?: 'complete' | 'draft'
   /** Present on draft results only: how coarse the draft is and which model made it. */
   draft?: DraftInfo
-  /** Imaging modality of `volumes.ct`; absent means CT. */
+  /** Imaging modality of `volumes.ct`; absent means CT. An MR result with meshes (ANN-84) has `kind: "model"`. */
   modality?: string
+  /** ANN-84: how an MR model was made, in plain words (server copy; the viewer shows its own label). */
+  model_note?: string
   /** Free-form provenance. `source.kind` ("pipeline" | "reference") says where the meshes come from, see {@link meshSource}. */
   source?: Record<string, string>
   /** Set by the S2 mesher (`emgmirror.ctmesh <version>`). */
@@ -177,6 +179,9 @@ export interface Preview {
   version: 1
   stage: 'preview'
   modality?: string
+  /** ANN-84: whether a 3D model follows this preview. Absent means yes for CT and no for other modalities
+   * (older servers built no MR models). */
+  model_planned?: boolean
   /** `ct_render` is a display-only, block-averaged copy (at most 256 voxels per axis) for the 3D volume render.
    * `ct_preview` (large scans only) is a display copy of at most 512 voxels per axis for the slice views. */
   volumes: { ct: string; ct_render?: string; ct_preview?: string }
@@ -366,6 +371,8 @@ export interface ScanInfo {
   ct: boolean
   /** final result without a 3D model */
   volumeOnly: boolean
+  /** a 3D model is expected (final result has one, or the preview announces one); CT always */
+  modelPlanned: boolean
   classification: MrClassification | null
   /** initial contrast as low/high display values (non-HU images only) */
   range: { low: number; high: number } | null
@@ -392,6 +399,7 @@ export function scanInfo(m: Manifest | null, p: Preview | null): ScanInfo {
   return {
     ct,
     volumeOnly: !!m && !hasModel(m),
+    modelPlanned: m ? hasModel(m) : ct || p?.model_planned === true,
     classification: classificationOf(m?.classification ?? intake?.mr_classification),
     range: ct ? null : hintRange((m?.display_window_hints ?? intake?.display_window_hints) as DisplayWindowHints | undefined),
     warnings: ((m ? m.warnings : p?.warnings) ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),

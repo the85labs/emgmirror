@@ -1,0 +1,75 @@
+{
+  "story": "ANN-84 DW-3 MR 3D reconstruction",
+  "date": "2026-12-11",
+  "input": {
+    "case_id": "mr-head-openneuro-ds000001-sub01-t1w",
+    "licence": "CC0-1.0",
+    "source": "https://s3.amazonaws.com/openneuro.org/ds000001/sub-01/anat/sub-01_T1w.nii.gz",
+    "sha256": "bdb7022ae229c5b8edd16425928c9243c562f84082b9b8e6f97cdba8b9354a98",
+    "format": "NIfTI (.nii.gz), uploaded with modality hint MR",
+    "dimensions_xyz": [160, 192, 192],
+    "spacing_mm_xyz": [1.0, 1.333, 1.333],
+    "mr_classification": "volumetric (slice/in-plane ratio 1.14, 192 slices)",
+    "committed": false
+  },
+  "environment": {
+    "device": "cpu",
+    "cpu": "Intel Xeon @ 2.10GHz, 4 cores",
+    "ram_gb": 15,
+    "TotalSegmentator": "2.18.0",
+    "nnunetv2": "2.8.1",
+    "torch": "2.14.1+cpu",
+    "SimpleITK": "2.5.8",
+    "weights_preinstalled": true,
+    "weights_download_s_note": "datasets 850, 851, 852, 597, 598 were downloaded once before the run (about 10 s each over the network); the run time below excludes downloads"
+  },
+  "pipeline": "emgmirror.ctapp.server._process with real ctseg and ctmesh subprocesses (CTAPP_DEVICE=cpu, CTAPP_DRAFT on)",
+  "timings_s": {
+    "intake_and_preview": 1.2,
+    "draft_ready_since_start": 110.4,
+    "draft_segmentation": 95.9,
+    "draft_meshing": 13.3,
+    "final_segmentation": 241.2,
+    "final_segmentation_models": {"totalsegmentator:total_mr": 145.0, "totalsegmentator:body_mr": 91.6},
+    "final_meshing": 31.8,
+    "total_job": 384,
+    "viewer_model_ready_ms": 1600,
+    "status_timeline": [
+      {"t": 0.5, "step": "reading"},
+      {"t": 1.5, "step": "segmenting (preview published)"},
+      {"t": 110.8, "step": "segmenting (draft published)"},
+      {"t": 352.2, "step": "building 3D"},
+      {"t": 383.8, "step": "done"}
+    ]
+  },
+  "result": {
+    "state": "done",
+    "manifest": {"modality": "MR", "kind": "model", "stage": "complete", "profile": "minimal"},
+    "structures_count": 5,
+    "structures": [
+      {"name": "brain", "volume_ml": 1524.9, "mesh_qc_passed": true},
+      {"name": "spinal_cord", "volume_ml": 4.3, "mesh_qc_passed": true},
+      {"name": "vertebrae", "volume_ml": 4.9, "mesh_qc_passed": true},
+      {"name": "intervertebral_discs", "volume_ml": 1.3, "mesh_qc_passed": true},
+      {"name": "body_extremities", "volume_ml": 2173.7, "mesh_qc_passed": true}
+    ],
+    "draft_structures": ["spinal_cord", "brain", "vertebrae", "intervertebral_discs", "body_extremities"],
+    "web_triangles": 81000,
+    "hu_wording_in_manifest": false,
+    "warnings": [],
+    "partial": false
+  },
+  "screenshot": "docs/ct_platform/results/img/ANN-84_mr_3d_real_2026-12-11.png",
+  "licence_and_allowlist": {
+    "total_mr": "Apache-2.0 (ctseg.allowlist: weight ids 850, 851, 852, 853)",
+    "body_mr": "Apache-2.0 (ctseg.allowlist: weight ids 597, 598)",
+    "moose_and_skeletal_profile": "CT-only, not used for MR"
+  },
+  "limitations": [
+    "body_mr has only two classes (body_trunc, body_extremities); on this head scan the head and neck surface is labelled body_extremities. The body surface starts hidden in the viewer, but the label name is wrong for a head.",
+    "Brain volume 1524.9 mL is the total_mr brain label, not a validated brain volume; no reference segmentation was compared.",
+    "One case only (head T1w). Body MR (abdomen, pelvis, limbs) and other contrasts were not measured.",
+    "The timings exclude the one-time weight download.",
+    "TotalSegmentator prints a usage-statistics notice to the log even though ctseg writes send_usage_stats=false to its config before every call."
+  ]
+}

@@ -192,6 +192,8 @@ def _no_subprocess(*a, **k):
 
 
 def test_server_mr_nifti_volume_only_manifest(jobs, monkeypatch):
+    # ANN-84: volumetric MR is segmented by default; with MR segmentation switched off it stays volume-only
+    monkeypatch.setenv("CTAPP_MR_SEGMENTATION", "0")
     monkeypatch.setattr(subprocess, "run", _no_subprocess)
     job, d = _new_job(jobs, _mr_volume(120, 24, 24).astype(np.int16), (1.0, 1.0, 1.0), "MR")
     server._process(job)

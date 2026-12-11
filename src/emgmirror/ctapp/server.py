@@ -10,6 +10,16 @@ show a 3D volume render while segmentation and meshing continue. On CPU (``CTAPP
 not "0") a coarse 3 mm draft bone model is then published in ``result/draft/`` (status ``draft.ready``) before
 the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 
+MR (ANN-84): a volumetric MR series goes through the same preview -> (CPU draft) -> segmentation -> meshing path
+with TotalSegmentator ``total_mr`` + ``body_mr`` (``--modality mr``, profile ``minimal``, no MOOSE); the CPU draft
+uses the 3 mm ``total_mr`` fast model. A thick-slice MR series stays volume-only ("Limited 3D"). When MR
+segmentation is unavailable or fails, the job still finishes as a volume-only result with a plain notice.
+
+MR (ANN-84): a volumetric MR series goes through the same preview -> (CPU draft) -> segmentation -> meshing path
+with TotalSegmentator ``total_mr`` + ``body_mr`` (``--modality mr``, profile ``minimal``, no MOOSE); the CPU draft
+uses the 3 mm ``total_mr`` fast model. A thick-slice MR series stays volume-only ("Limited 3D"). When MR
+segmentation is unavailable or fails, the job still finishes as a volume-only result with a plain notice.
+
 Access (ANN-30, ``auth``): every job route (``/api/jobs...``) and every result file (``/results/{job}/...``)
 needs a signed-in user, asserted by the authenticating reverse proxy the server must sit behind; without one the
 answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
@@ -68,6 +78,8 @@ DRAFT = os.environ.get("CTAPP_DRAFT", "1").lower() not in {"0", "false", "no"}
 DRAFT_DIR = "draft"
 DRAFT_MESH_MM = 3.0
 DRAFT_INFO = {"resolution_mm": 3, "source": "totalsegmentator:total-fast"}
+DRAFT_INFO_MR = {"resolution_mm": 3, "source": "totalsegmentator:total_mr-fast"}
+DRAFT_INFO_MR = {"resolution_mm": 3, "source": "totalsegmentator:total_mr-fast"}
 JOB_ID_CHARS = set("0123456789abcdef")
 
 # Validate the app's fixed pipeline configuration before accepting scans. In skeletal-first mode, a fast
@@ -351,20 +363,40 @@ def _series_listing(d: Path) -> dict:
     return listing
 
 
+def _finish_volume_only(job: str, d: Path, volume: Path, t0: float, segmentation: dict | None = None) -> None:
+    """Finish a job as a volume-only result (MR without a 3D model). ``segmentation`` says why there is no
+    model (``modality.mr_model_plan`` or a failed MR segmentation); its notice is shown with the images."""
+    from emgmirror.ctapp.modality import write_volume_only_result
+
+    res = d / "result"
+    # a failed MR model pass may have left meshes or a draft behind: keep only the published volumes
+    shutil.rmtree(res / DRAFT_DIR, ignore_errors=True)
+    if res.is_dir():
+        keep = {"ct.nii.gz", "ct_render.nii.gz", "ct_preview.nii.gz", PREVIEW_FILE}
+        for f in res.iterdir():
+            if f.name not in keep:
+                shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
+    m = write_volume_only_result(job, d, volume, segmentation=segmentation)
+    if (res / "ct_preview.nii.gz").exists():  # a large scan: slice views read the display copy
+        m["volumes"]["ct_preview"] = "ct_preview.nii.gz"
+        _write_json(res / "manifest.json", m)
+    extra = {}
+    if segmentation and segmentation.get("status"):
+        extra["mr_model"] = {"built": False, "status": segmentation["status"],
+                             "error_class": segmentation.get("error_class")}
+    _status(d, state="done", step="done", seconds=round(time.time() - t0), **extra)
+    _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
+
+
 def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
     """Route by intake modality. Returns True when the job was finished here (MR volume-only);
     False for CT, which continues through segmentation and meshing. X-ray jobs never get here
-    (``_finish_xray``)."""
-    from emgmirror.ctapp.modality import route_for, write_volume_only_result
+    (``_finish_xray``). MR jobs are routed by :func:`_process_mr` (ANN-84)."""
+    from emgmirror.ctapp.modality import route_for
 
     if route_for(d) == "CT":
         return False
-    m = write_volume_only_result(job, d, volume)
-    if (d / "result" / "ct_preview.nii.gz").exists():  # a large scan: slice views read the display copy
-        m["volumes"]["ct_preview"] = "ct_preview.nii.gz"
-        _write_json(d / "result" / "manifest.json", m)
-    _status(d, state="done", step="done", seconds=round(time.time() - t0))
-    _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
+    _finish_volume_only(job, d, volume, t0)
     return True
 
 
@@ -455,11 +487,12 @@ def _display_volume(img, dst: Path, max_dim: int | None = None) -> dict | None:
             "source_grid": _grid(img), "output_grid": _grid(out)}
 
 
-def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT") -> None:
+def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT", model_planned: bool = True) -> None:
     """Publish the canonical volume as a viewable preview before segmentation starts.
 
     Writes ``result/ct.nii.gz``, a display-only ``result/ct_render.nii.gz`` and ``result/preview.json``,
-    then marks the job ``preview_ready``. The full ``manifest.json`` is only written when meshing succeeds,
+    then marks the job ``preview_ready``. ``model_planned`` (ANN-84) tells the viewer whether a 3D model follows
+    (CT, volumetric MR) or not (thick-slice MR). The full ``manifest.json`` is only written when meshing succeeds,
     so the mesher's ``ok_if`` check and older viewers are unaffected. A failure here never blocks
     segmentation.
     """
@@ -486,6 +519,7 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "version": 1,
             "stage": "preview",
             "modality": modality,
+            "model_planned": bool(model_planned),
             "volumes": volumes,
             "grid": _grid(reader),
             "render_volume": render,
@@ -649,8 +683,11 @@ def _bones_only(seg: Path) -> None:
     (seg / "labels.json").write_text(json.dumps(doc), encoding="utf-8")
 
 
-def _run_draft(job: str, d: Path, ct: Path, t0: float) -> None:
+def _run_draft(job: str, d: Path, ct: Path, t0: float, modality: str = "CT") -> None:
     """Publish a coarse bone model (``result/draft/``) before the full pass (ANN-73).
+
+    MR (ANN-84): TotalSegmentator ``total_mr`` fast (3 mm, dataset 852) with ``body_mr`` fast, ``--modality mr``;
+    every label is kept (MR has few bone labels), and the draft manifest says ``modality: "MR"``.
 
     TotalSegmentator ``total`` at 3 mm (profile ``standard`` with ``--fast``, no region subtasks, no MOOSE);
     its bone labels only are meshed on a 3 mm grid. Writes ``result/draft/manifest.json`` (``stage: "draft"``) and records
@@ -666,20 +703,28 @@ def _run_draft(job: str, d: Path, ct: Path, t0: float) -> None:
     t = time.time()
     try:
         _status(d, step="segmenting")
+        is_mr = modality == "MR"
         cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
-               "--build", "research", "--profile", "standard", "--fast", "--tasks", "", "--no-moose",
-               "--device", "cpu"]
+               "--build", "research", "--profile", "minimal" if is_mr else "standard", "--fast", "--tasks", "",
+               "--no-moose", "--device", "cpu"]
+        if is_mr:
+            cmd += ["--modality", "mr"]
         _run(cmd, job, d)
         seg_s = time.time() - t
-        _bones_only(seg)
+        if not is_mr:
+            _bones_only(seg)
         _resample_labels(seg / "labels.nii.gz", seg / "labels_mesh.nii.gz", mm=DRAFT_MESH_MM)
         out.mkdir(parents=True, exist_ok=True)
         # its own ok_if: a draft manifest can never stand in for the final mesher's result/manifest.json
         _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(out), str(seg / "labels.json")],
              job, d, ok_if=out / "manifest.json", env=MESH_ENV)
         m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-        m.update(stage="draft", draft=dict(DRAFT_INFO), modality="CT")
-        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
+        m.update(stage="draft", draft=dict(DRAFT_INFO_MR if is_mr else DRAFT_INFO), modality=modality)
+        m.setdefault("study", {"study_date": None, "series_description": f"Uploaded {modality}",
+                               "study_hash": job[:12]})
+        if is_mr:
+            from emgmirror.ctapp.modality import mr_model_fields
+            mr_model_fields(d, m, draft=True)
         _write_json(out / "manifest.json", m)
         seconds = round(time.time() - t0, 1)
         _status(d, draft={"ready": True, "file": f"{DRAFT_DIR}/manifest.json", "url": f"/results/{job}/{DRAFT_DIR}/",
@@ -714,6 +759,163 @@ def _process(job: str) -> None:
                 _CANCELLED.discard(job)
 
 
+def _segmentation_cmd(ct: Path, seg: Path, modality: str) -> list[str]:
+    """The full-quality segmentation command. MR (ANN-84): base total_mr + body_mr only (profile ``minimal``,
+    ``--modality mr``, no MOOSE); the CT ``skeletal`` profile and the MOOSE models are CT-only."""
+    if modality == "MR":
+        from emgmirror.ctapp.modality import MR_SEGMENTATION_PROFILE
+
+        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
+               "--build", "research", "--profile", MR_SEGMENTATION_PROFILE, "--modality", "mr", "--no-moose",
+               "--device", DEVICE]
+    else:
+        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
+               "--build", "research", "--profile", SEGMENTATION_PROFILE, "--device", DEVICE]
+        if not ENABLE_MOOSE:
+            cmd.append("--no-moose")
+    if FAST:
+        cmd.append("--fast")
+    return cmd
+
+
+def _segment_and_mesh(job: str, d: Path, ct: Path, t0: float, modality: str = "CT") -> dict:
+    """(CPU draft,) full-quality segmentation and meshing; writes ``result/manifest.json`` (``stage: "complete"``)."""
+    if _draft_enabled():
+        _run_draft(job, d, ct, t0, modality)
+    _status(d, step="segmenting")
+    seg = d / "seg"
+    t_seg = time.time()
+    _run(_segmentation_cmd(ct, seg, modality), job, d)
+    seg_seconds = time.time() - t_seg
+    _status(d, step="building 3D")
+    t_mesh = time.time()
+    res = d / "result"
+    labels_native = seg / "labels_native.nii.gz"
+    labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
+    mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
+    _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
+         job, d, ok_if=res / "manifest.json", env=MESH_ENV)
+    if not (res / "ct.nii.gz").exists():  # normally already published with the preview
+        shutil.copy2(ct, res / "ct.nii.gz")
+    if labels_to_ct["resampled"]:
+        shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
+    shutil.copy2(labels_native, res / "labels.nii.gz")
+    display_labels = None
+    if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
+        display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
+                                              res / "labels_preview.nii.gz")
+    model_input = seg / "image.nii.gz"
+    if model_input.exists():
+        shutil.copy2(model_input, res / "model_input.nii.gz")
+    m = json.loads((res / "manifest.json").read_text())
+    m.setdefault("volumes", {})
+    m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
+    if (res / "ct_render.nii.gz").exists():
+        m["volumes"]["ct_render"] = "ct_render.nii.gz"
+    if display_labels is not None:
+        m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
+    m["stage"] = "complete"
+    m.setdefault("modality", modality)
+    if labels_to_ct["resampled"]:
+        m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
+    if model_input.exists():
+        m["volumes"]["model_input"] = "model_input.nii.gz"
+    intake_file = d / "intake.json"
+    if intake_file.exists():
+        m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
+        from emgmirror.ctapp.hu_check import notices
+        extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
+        if extra:  # ANN-61: plain notices the viewer shows next to the images
+            m["warnings"] = [*m.get("warnings", []), *extra]
+    labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
+    provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
+    plan = provenance_doc.get("plan", {})
+    if modality == "MR":
+        from emgmirror.ctapp.modality import MR_SEGMENTATION_PROFILE as profile
+    else:
+        profile = SEGMENTATION_PROFILE
+    m["processing"] = {
+        "profile": profile,
+        "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
+        "planned_regions": plan.get("planning_regions", {}),
+        "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
+        "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
+        "model_runs": [
+            {key: run[key] for key in ("source", "status", "seconds") if key in run}
+            for run in provenance_doc.get("models", [])
+        ],
+        "warnings": labels_doc.get("qc", {}).get("warnings", []),
+        "geometry": {
+            "viewer_volume": "ct.nii.gz",
+            "viewer_labels": "labels.nii.gz",
+            "viewer_grid": f"canonical intake {modality} grid",
+            "labels_to_ct_grid": labels_to_ct,
+            "mesh_grid_preparation": mesh_grid,
+            "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
+            "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
+            **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
+                "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
+        },
+    }
+    analysis_file = res / "analysis.json"
+    if not analysis_file.exists():
+        analysis_file.write_text(json.dumps({
+            "version": 1,
+            "status": "not_scheduled",
+            "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
+            "findings": [],
+            "warnings": ["No finding-analysis adapter is configured for this job."],
+        }, indent=2), encoding="utf-8")
+    m["analysis"] = {"file": "analysis.json"}
+    from emgmirror.ctapp.failures import partial_reasons
+
+    reasons = partial_reasons(provenance_doc, labels_doc)
+    m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
+    m.setdefault("study", {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]})
+    if modality == "MR":
+        from emgmirror.ctapp.modality import mr_model_fields
+
+        mr_model_fields(d, m)
+        m["processing"]["timings_s"] = {"segmentation": round(seg_seconds, 1),
+                                        "meshing": round(time.time() - t_mesh, 1)}
+    _write_json(res / "manifest.json", m)
+    shutil.rmtree(seg, ignore_errors=True)
+    return m
+
+
+def _process_mr(job: str, d: Path, ct: Path, t0: float) -> None:
+    """MR (ANN-84): a volumetric series is segmented (total_mr) and meshed after the preview; a thick-slice one,
+    or one whose segmentation is unavailable or fails, finishes as a volume-only result (with a plain notice
+    when a model was expected). A failed MR model never fails the job."""
+    from emgmirror.ctapp.failures import MODEL_UNAVAILABLE, classify_exception
+    from emgmirror.ctapp.modality import mr_failure_notice, mr_model_plan
+
+    plan = mr_model_plan(d)
+    _write_preview(job, d, ct, t0, modality="MR", model_planned=plan["planned"])
+    if not plan["planned"]:
+        _finish_volume_only(job, d, ct, t0, plan if plan["status"] != "not_volumetric" else None)
+        return
+    try:
+        m = _segment_and_mesh(job, d, ct, t0, modality="MR")
+    except Exception as e:  # noqa: BLE001 - an MR model is an addition: the volume and slices stay available
+        if isinstance(e, JobCancelled) or _cancelled(job):
+            raise
+        failure = classify_exception(e, job)
+        unavailable = failure.error_class == MODEL_UNAVAILABLE
+        _log(job, f"MR model not built: {type(e).__name__} ({failure.error_class}); finishing volume only")
+        shutil.rmtree(d / "seg", ignore_errors=True)
+        _finish_volume_only(job, d, ct, t0, {
+            "status": "unavailable" if unavailable else "failed",
+            "error_class": failure.error_class,
+            "notice": mr_failure_notice(failure.error_class),
+            "reason": "MR segmentation or meshing did not finish; the scan is shown as a volume only.",
+        })
+        return
+    n = len(m.get("structures", []))
+    _status(d, state="done", step="done", seconds=round(time.time() - t0), mr_model={"built": True, "structures": n})
+    _log(job, f"done (MR model, {n} structures) in {time.time() - t0:.0f}s")
+
+
 def _process_job(job: str) -> None:
     d = JOBS / job
     t0 = time.time()
@@ -728,102 +930,13 @@ def _process_job(job: str) -> None:
         if modality == "xray":  # ANN-65: a 2D image only; no preview volume, segmentation or meshing
             _finish_xray(job, d, t0)
             return
+        if modality == "MR":  # ANN-84: 3D model for volumetric MR, volume only otherwise
+            _process_mr(job, d, ct, t0)
+            return
         _write_preview(job, d, ct, t0, modality=modality)
         if _finish_non_ct(job, d, ct, t0):
             return
-        if _draft_enabled():
-            _run_draft(job, d, ct, t0)
-        _status(d, step="segmenting")
-        seg = d / "seg"
-        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
-               "--build", "research", "--profile", SEGMENTATION_PROFILE, "--device", DEVICE]
-        if not ENABLE_MOOSE:
-            cmd.append("--no-moose")
-        if FAST:
-            cmd.append("--fast")
-        _run(cmd, job, d)
-        _status(d, step="building 3D")
-        res = d / "result"
-        labels_native = seg / "labels_native.nii.gz"
-        labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
-        mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
-        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
-             job, d, ok_if=res / "manifest.json", env=MESH_ENV)
-        if not (res / "ct.nii.gz").exists():  # normally already published with the preview
-            shutil.copy2(ct, res / "ct.nii.gz")
-        if labels_to_ct["resampled"]:
-            shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
-        shutil.copy2(labels_native, res / "labels.nii.gz")
-        display_labels = None
-        if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
-            display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
-                                                  res / "labels_preview.nii.gz")
-        model_input = seg / "image.nii.gz"
-        if model_input.exists():
-            shutil.copy2(model_input, res / "model_input.nii.gz")
-        m = json.loads((res / "manifest.json").read_text())
-        m.setdefault("volumes", {})
-        m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
-        if (res / "ct_render.nii.gz").exists():
-            m["volumes"]["ct_render"] = "ct_render.nii.gz"
-        if display_labels is not None:
-            m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
-        m["stage"] = "complete"
-        m.setdefault("modality", "CT")
-        if labels_to_ct["resampled"]:
-            m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
-        if model_input.exists():
-            m["volumes"]["model_input"] = "model_input.nii.gz"
-        intake_file = d / "intake.json"
-        if intake_file.exists():
-            m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
-            from emgmirror.ctapp.hu_check import notices
-            extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
-            if extra:  # ANN-61: plain notices the viewer shows next to the images
-                m["warnings"] = [*m.get("warnings", []), *extra]
-        labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
-        provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
-        plan = provenance_doc.get("plan", {})
-        m["processing"] = {
-            "profile": SEGMENTATION_PROFILE,
-            "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
-            "planned_regions": plan.get("planning_regions", {}),
-            "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
-            "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
-            "model_runs": [
-                {key: run[key] for key in ("source", "status", "seconds") if key in run}
-                for run in provenance_doc.get("models", [])
-            ],
-            "warnings": labels_doc.get("qc", {}).get("warnings", []),
-            "geometry": {
-                "viewer_volume": "ct.nii.gz",
-                "viewer_labels": "labels.nii.gz",
-                "viewer_grid": "canonical intake CT grid",
-                "labels_to_ct_grid": labels_to_ct,
-                "mesh_grid_preparation": mesh_grid,
-                "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
-                "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
-                **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
-                    "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
-            },
-        }
-        analysis_file = res / "analysis.json"
-        if not analysis_file.exists():
-            analysis_file.write_text(json.dumps({
-                "version": 1,
-                "status": "not_scheduled",
-                "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
-                "findings": [],
-                "warnings": ["No finding-analysis adapter is configured for this job."],
-            }, indent=2), encoding="utf-8")
-        m["analysis"] = {"file": "analysis.json"}
-        from emgmirror.ctapp.failures import partial_reasons
-
-        reasons = partial_reasons(provenance_doc, labels_doc)
-        m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
-        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
-        _write_json(res / "manifest.json", m)
-        shutil.rmtree(seg, ignore_errors=True)
+        _segment_and_mesh(job, d, ct, t0, modality="CT")
         _status(d, state="done", step="done", seconds=round(time.time() - t0))
         _log(job, f"done in {time.time() - t0:.0f}s")
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
