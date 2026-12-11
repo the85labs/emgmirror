@@ -50,7 +50,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp import audit, auth, cases
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -123,6 +123,7 @@ def _status(d: Path, **kw) -> dict:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(st))
     tmp.replace(f)
+    cases.refresh(d, st)  # ANN-82: keep the case library's summary in step with the job
     return st
 
 
@@ -495,6 +496,7 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
         }
         _write_json(res / PREVIEW_FILE, doc)
+        cases.make_thumbnail(d)  # ANN-82: the case library shows the scan while it is still being processed
         seconds = round(time.time() - t0, 1)
         _status(d, step="preview_ready", preview={"ready": True, "file": PREVIEW_FILE,
                                                   "url": f"/results/{job}/", "seconds": seconds})
@@ -706,12 +708,25 @@ def _process(job: str) -> None:
     _CURRENT["job"] = job
     try:
         _process_job(job)
+        if not _cancelled(job):
+            _finished(job)
     finally:
         _CURRENT["job"] = None
         if _cancelled(job):  # deleted meanwhile: a step may have recreated files after the delete
             _storage().delete(job)
             with _CANCEL_LOCK:
                 _CANCELLED.discard(job)
+
+
+def _finished(job: str) -> None:
+    """ANN-82: once a job ends (done or failed), make its library thumbnail and refresh its summary (kind, region
+    from the result). Both are conveniences: a failure here never changes the job's outcome."""
+    d = JOBS / job
+    if not d.is_dir():
+        return
+    if _storage().read_status(job).get("state") == "done":
+        cases.make_thumbnail(d)
+    cases.refresh(d, deep=True)
 
 
 def _process_job(job: str) -> None:
@@ -862,6 +877,8 @@ def _audit_action(method: str, path: str) -> str | None:
         return None
     if method in ("GET", "HEAD"):
         return "download" if path.startswith("/results/") else "view"
+    if method == "PATCH" and path.startswith("/api/cases/"):
+        return "case-update"
     for suffix, action in (("/confirm", "confirm"), ("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
         if path.endswith(suffix):
             return action
@@ -1074,6 +1091,7 @@ def retry_job(job: str):
     tmp = (d / "status.json").with_suffix(".tmp")
     tmp.write_text(json.dumps(st))
     tmp.replace(d / "status.json")
+    cases.refresh(d, st, deep=True)  # the failed attempt's result (and thumbnail) are gone
     work.put(job)
     _log(job, f"re-queued (retry {retries + 1})")
     return {"job": job, "state": "queued", "position": work.qsize()}
@@ -1095,6 +1113,30 @@ def delete_job(job: str, request: Request):
     _job_dir(job)
     deleted_at = delete_job_data(job, owner, "delete")
     return {"deleted": job, "deleted_at": deleted_at}
+
+
+# ------------------------------------------------------------------ case library (ANN-82)
+@app.get("/api/cases")
+def list_cases(request: Request):
+    """Every CT, MR and X-ray job of the signed-in user, newest first (``cases.list_cases``). Reads only each
+    job's small ``summary.json``, never a scan or manifest."""
+    owner = _owner(request)
+    return {"cases": cases.list_cases(JOBS, owner)}
+
+
+@app.patch("/api/cases/{job}")
+async def update_case(job: str, request: Request):
+    """Set the case's ``label`` and/or ``last_view`` (owner only: anyone else gets 404 from ``access_control``)."""
+    _owner(request)
+    d = _job_dir(job)
+    try:
+        body = json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    try:
+        return cases.update(d, body)
+    except cases.CaseError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.get("/results/{job}/{path:path}")
@@ -1134,6 +1176,7 @@ async def xray_confirm(job: str, request: Request):
         entry = confirm(d, body)
     except ConfirmError as exc:
         raise HTTPException(exc.status, exc.message) from None
+    cases.refresh(d, deep=True)  # ANN-82: the library shows the confirmed body area
     _log(job, f"x-ray confirmed ({entry['by']})")
     return {"job": job, "xray_confirmed": entry}
 

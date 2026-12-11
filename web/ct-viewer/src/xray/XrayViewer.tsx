@@ -22,6 +22,9 @@ interface Props {
   busy: boolean
   error: string | null
   onChange: (c: Choice) => void
+  /** ANN-82: the mode to open in (the case's last view) and a callback when the user switches */
+  initialMode?: Mode
+  onModeChange?: (m: Mode) => void
 }
 
 const when = (iso: string) => {
@@ -39,7 +42,18 @@ export default function XrayViewer(p: Props) {
   const { confirmed: cf, vocab } = p
   const region = cf.region
   const planeAllowed = !!region && hasPlane(cf.view)
-  const [mode, setMode] = useState<Mode>(planeAllowed ? 'body' : 'side')
+  const [mode, setMode] = useState<Mode>(() =>
+    p.initialMode && ['body', 'side', 'xray'].includes(p.initialMode) && (p.initialMode !== 'body' || planeAllowed) ? p.initialMode : planeAllowed ? 'body' : 'side',
+  )
+  const firstMode = useRef(true)
+  const { onModeChange } = p
+  useEffect(() => {
+    if (firstMode.current) {
+      firstMode.current = false
+      return
+    }
+    onModeChange?.(mode)
+  }, [mode, onModeChange])
   const [skeleton, setSkeleton] = useState(true)
   const [opacity, setOpacity] = useState(0.8)
   const [brightness, setBrightness] = useState(0)

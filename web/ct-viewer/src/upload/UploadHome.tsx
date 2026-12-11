@@ -161,7 +161,8 @@ async function packFolder(files: File[]): Promise<Blob> {
   return new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' })
 }
 
-export default function UploadHome() {
+/** `library`: the user has a case library (ANN-82); the header then links back to it. */
+export default function UploadHome({ library = false }: { library?: boolean } = {}) {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [drag, setDrag] = useState(false)
   // ANN-77: null until the notice is agreed to; the file picker is not rendered before that
@@ -271,6 +272,11 @@ export default function UploadHome() {
     <div className="home">
       <header className="home-top">
         <span className="home-brand">CT to 3D</span>
+        {library && (
+          <a className="home-back" href="/">
+            My cases
+          </a>
+        )}
         <span className="home-ruo">Research use only. Not for diagnosis or surgical planning.</span>
       </header>
       <main className="home-main">

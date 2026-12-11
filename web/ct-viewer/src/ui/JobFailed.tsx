@@ -50,7 +50,7 @@ export default function JobFailed({ job, status, title, note, onRetried }: Props
             {busy ? COPY.jobRetrying : COPY.jobRetry}
           </button>
         )}
-        <a className="button-link" href="/">
+        <a className="button-link" href="/?upload=1">
           {xray ? XRAY_COPY.uploadAnother : COPY.jobUploadDifferent}
         </a>
       </div>

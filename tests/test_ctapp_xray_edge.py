@@ -445,7 +445,8 @@ def test_z4_server_job_folder_holds_no_ignored_file(jobs, monkeypatch, tmp_path)
     d = _done_xray_job(jobs, monkeypatch, lambda d: _zip(d / "upload.zip", members))
     assert json.loads((d / "status.json").read_text())["state"] == "done"
     files = {p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()}
-    assert files == {"status.json", "intake.json", "result/xray.png", "result/manifest.json"}
+    assert files == {"status.json", "intake.json", "result/xray.png", "result/manifest.json",
+                     "summary.json", "result/thumb.png"}  # ANN-82: case library summary and thumbnail
 
 
 def test_z4_rejected_cd_export_keeps_no_ignored_file(tmp_path):

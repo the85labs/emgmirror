@@ -227,7 +227,10 @@ test('real server, through the upload page: notice (ANN-77), redaction (ANN-78),
   page.on('request', (r) => {
     if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/jobs') created.push(new URL(r.url()).search)
   })
+  // ANN-82: a signed-in user lands on My cases; New upload opens the upload page
   await page.goto(`${base}/`)
+  await expect(page.getByRole('heading', { name: 'My cases' })).toBeVisible()
+  await page.getByRole('button', { name: 'New upload' }).click()
   // ANN-77: the file picker is behind the notice; the retention line is worded from GET /api/config (none set here)
   await expect(page.getByTestId('consent-gate')).toBeVisible()
   await expect(page.getByTestId('notice-retention')).toHaveCount(0)
@@ -255,5 +258,14 @@ test('real server, through the upload page: notice (ANN-77), redaction (ANN-78),
   expect(st.owner_id).toMatch(/^[0-9a-f]{32}$/)
   await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 60_000 })
   await expect(page.getByTestId('xray-region')).toHaveValue('knee')
+
+  // ANN-82: the case is in My cases (real GET /api/cases): an X-ray with its server-made thumbnail, one tap to open
+  await page.goto(`${base}/`)
+  const card = page.locator(`[data-testid="case-card"][data-job="${job}"]`)
+  await expect(card).toContainText('X-ray')
+  await expect(card).toContainText('Ready')
+  await expect.poll(() => card.locator('img').evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  await card.locator('a.case-open').click()
+  await expect(page.getByTestId('xray-confirm-form')).toBeVisible({ timeout: 60_000 })
   expect(errors).toEqual([])
 })

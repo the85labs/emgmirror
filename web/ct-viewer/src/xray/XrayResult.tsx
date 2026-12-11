@@ -5,7 +5,8 @@ import { XRAY_COPY as C, XRAY_NOTICE_COPY } from '../ui/copy'
 import { confirmXray, jobOf, orientationRow, physicalAspect, storedConfirms, xrayImage, xrayInfo, type Choice, type Confirmed } from './api'
 import { loadVocabulary, type Vocabulary } from './vocab'
 import XrayConfirm from './XrayConfirm'
-import XrayViewer from './XrayViewer'
+import XrayViewer, { type Mode } from './XrayViewer'
+import { rememberView, requestedView } from '../cases/api'
 import './xray.css'
 
 /**
@@ -14,7 +15,12 @@ import './xray.css'
  * everyone: there is no role choice. The body areas come from the server (`GET /api/xray/regions`), the one
  * vocabulary the resolver also reads. A reload after Confirm reopens the confirmed view (the manifest keeps it).
  */
-export default function XrayResult({ base, manifest, job, onDeleted }: { base: string; manifest: Manifest; job?: string | null; onDeleted?: (at: string) => void }) {
+/** `caseJob`: the job opened from the case library (ANN-82); its last X-ray mode is restored and remembered. */
+export default function XrayResult({ base, manifest, job, onDeleted, caseJob }: { base: string; manifest: Manifest; job?: string | null; onDeleted?: (at: string) => void; caseJob?: string | null }) {
+  const [initialMode] = useState<Mode | undefined>(() => {
+    const v = requestedView()
+    return v?.startsWith('xray:') ? (v.slice(5) as Mode) : undefined
+  })
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
@@ -70,6 +76,11 @@ export default function XrayResult({ base, manifest, job, onDeleted }: { base: s
       <header>
         <span className="xray-label">2D X-ray</span>
         <span className="xray-ruo">For research and education only.</span>
+        {caseJob && (
+          <a className="xray-cases" href="/">
+            My cases
+          </a>
+        )}
         {job && onDeleted && <DeleteJob job={job} onDeleted={onDeleted} />}
       </header>
       <main id="main">
@@ -120,10 +131,12 @@ export default function XrayResult({ base, manifest, job, onDeleted }: { base: s
             busy={busy}
             error={error}
             onChange={(c) => void save(c)}
+            initialMode={initialMode}
+            onModeChange={caseJob ? (m) => rememberView(caseJob, `xray:${m}`) : undefined}
           />
         )}
         <p className="xray-note">
-          <a href="/">{C.uploadAnother}</a>
+          <a href="/?upload=1">{C.uploadAnother}</a>
         </p>
       </main>
     </div>

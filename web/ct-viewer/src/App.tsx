@@ -29,6 +29,7 @@ import OrientationMarkers from './ui/OrientationMarkers'
 import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
 import XrayResult from './xray/XrayResult'
+import { rememberView, requestedView, type LastView } from './cases/api'
 
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
@@ -302,6 +303,37 @@ export default function App() {
         previewLoading.current = false
       })
   }, [job, manifest, preview, jobStatus, base])
+
+  // ANN-82: reopen a case in the view it was last shown in (?view=, from the case library), once there is something
+  // to show; afterwards every switch is remembered for the next time (PATCH /api/cases/{job}).
+  const wantedView = useRef<LastView | null>(requestedView())
+  const savedView = useRef<string | null>(null)
+  useEffect(() => {
+    // declared before the restore effect: it must not record the tab the page happened to open on
+    if (!job || wantedView.current || !(manifest || preview || draft)) return
+    if (savedView.current === null) {
+      savedView.current = tab
+      return
+    }
+    if (savedView.current === tab) return
+    savedView.current = tab
+    rememberView(job, tab)
+  }, [tab, job, manifest, preview, draft])
+  useEffect(() => {
+    const v = wantedView.current
+    if (!v) return
+    if (v.startsWith('xray:')) {
+      wantedView.current = null // the X-ray result reads it itself
+      return
+    }
+    if (!manifest && !preview && !draft) return
+    wantedView.current = null
+    // no 3D model (yet, or in this case): keep the view the page chose (the 3D volume or the slices)
+    if (v === 'model' && !draft && !(manifest && hasModel(manifest))) return
+    setTab(v as Tab)
+    if (v === 'volume') setVolumeOpened(true)
+    if (v === 'slices') setSlicesOpened(true)
+  }, [manifest, preview, draft])
 
   // the server removed the failed attempt's outputs: start the page again on the re-queued job
   const onRetried = useCallback(() => location.reload(), [])
@@ -587,7 +619,7 @@ export default function App() {
   if (deletedAt) return <Deleted deletedAt={deletedAt} />
 
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
-  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={onDeleted} />
+  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={onDeleted} caseJob={job} />
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>
@@ -645,7 +677,12 @@ export default function App() {
             </button>
           )}
           {deleteTarget && !reference && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
-          <a className="new-scan" href="/">
+          {job && (
+            <a className="ghost my-cases" href="/">
+              My cases
+            </a>
+          )}
+          <a className="new-scan" href="/?upload=1">
             New scan
           </a>
         </div>

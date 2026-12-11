@@ -484,8 +484,10 @@ def test_server_xray_job_finishes_without_segmentation(jobs, monkeypatch, mod):
     # the original upload (with its identifying tags) is gone; nothing left in the job folder names the patient
     assert not list(d.glob("upload.*"))
     files = assert_no_phi(d, skip_upload=False)
+    # ANN-82 adds the case library's summary and thumbnail (no tags, no text): both derived, both in the folder
     assert {p.relative_to(d).as_posix() for p in files} == {"status.json", "intake.json", "result/xray.png",
-                                                             "result/manifest.json"}
+                                                             "result/manifest.json", "summary.json",
+                                                             "result/thumb.png"}
 
 
 def test_server_png_job(jobs, monkeypatch):

@@ -74,8 +74,8 @@ test('N1/N2: the file picker is not in the DOM until both unticked-by-default bo
 
 test('N2: every upload entry point goes through the same gate', async ({ page }) => {
   // there is one upload flow for doctors and the public: the home page, and the viewer's "Upload a different
-  // series" / "Upload another scan" / new-scan links, all land on "/" (any address without ?result=)
-  for (const entry of ['./', '/?from=viewer']) {
+  // series" / "Upload another scan" / new-scan links (ANN-82: "/?upload=1"; "/" is My cases when signed in)
+  for (const entry of ['./', '/?from=viewer', '/?upload=1']) {
     await page.goto(entry)
     await expect(page.getByTestId('consent-gate')).toBeVisible()
     await expect(fileInputs(page)).toHaveCount(0)
