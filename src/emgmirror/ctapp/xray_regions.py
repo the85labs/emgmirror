@@ -119,6 +119,21 @@ def _term_index() -> tuple[dict[str, str], dict[str, str], dict[str, list[str]],
     return defined, variants, ambiguous, out_of_mvp, snomed
 
 
+@lru_cache(maxsize=1)
+def _canonical_terms() -> dict[str, str]:
+    """Normalised key -> the term as spelled in the vocabulary file, for every BodyPartExamined term it lists
+    (Defined Terms, synonyms, ambiguous and out-of-MVP terms). Reasons quote only these spellings, so nothing
+    read from a file is ever echoed (review finding R4)."""
+    v = vocabulary()
+    out: dict[str, str] = {}
+    for r in v["regions"]:
+        for t in (*r["dicom_body_part"], *r["synonyms"]):
+            out.setdefault(normalise(t), t)
+    for t in (*v["ambiguous_terms"], *v["out_of_mvp_terms"]):
+        out.setdefault(normalise(t), t)
+    return out
+
+
 def bones(region_id: str, side: str | None, *, include_dimmed: bool = True) -> list[str]:
     """Reference-model structure ids to highlight for a region and resolved side.
 
@@ -151,8 +166,12 @@ def _expand(region: dict, key: str, side: str | None, include_dimmed: bool) -> l
 
 
 def _resolve_region(metadata: dict, reasons: list[str]) -> tuple[str | None, str | None, list[str], bool, bool]:
-    """-> (region, source, candidates, out_of_mvp, exact_defined_term)."""
+    """-> (region, source, candidates, out_of_mvp, exact_defined_term).
+
+    ``reasons`` never quote a value read from the file: only vocabulary spellings (``_canonical_terms``) and
+    tag keywords (review finding R4). A misused tag can hold a name, and reasons reach users and job files."""
     defined, variants, ambiguous, out_of_mvp, snomed = _term_index()
+    term = _canonical_terms()
 
     # AnatomicRegionSequence (0008,2218) takes priority when present (spike section 3).
     seq = metadata.get("AnatomicRegionSequence") or []
@@ -161,52 +180,49 @@ def _resolve_region(metadata: dict, reasons: list[str]) -> tuple[str | None, str
     for item in seq if isinstance(seq, (list, tuple)) else []:
         code = normalise(item.get("CodeValue") if isinstance(item, dict) else None)
         if code and code in snomed:
-            reasons.append(f"Region from AnatomicRegionSequence code {item.get('CodeValue')}.")
+            reasons.append("Region from an AnatomicRegionSequence code in the vocabulary.")
             return snomed[code], "AnatomicRegionSequence", [], False, True
         if code:
-            reasons.append(f"AnatomicRegionSequence code {item.get('CodeValue')!r} is not in the vocabulary.")
+            reasons.append("An AnatomicRegionSequence code is not in the vocabulary; it was ignored.")
 
-    raw = metadata.get("BodyPartExamined")
-    key = normalise(raw)
+    key = normalise(metadata.get("BodyPartExamined"))
     if not key:
         reasons.append("BodyPartExamined is missing; the body area must be chosen.")
         return None, None, [], False, False
     if key in defined:
         return defined[key], "BodyPartExamined", [], False, True
     if key in variants:
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} matched as a variant of a DICOM term.")
+        reasons.append(f"BodyPartExamined matched {term[key]!r}, a variant of a DICOM term.")
         return variants[key], "BodyPartExamined", [], False, False
     if key in ambiguous:
         cands = list(ambiguous[key])
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} is ambiguous; the body area must be chosen.")
+        reasons.append(f"BodyPartExamined {term[key]!r} is ambiguous; the body area must be chosen.")
         return None, None, cands, False, False
     if key in out_of_mvp:
-        reasons.append(f"BodyPartExamined {str(raw).strip()!r} is not supported on the reference body yet.")
+        reasons.append(f"BodyPartExamined {term[key]!r} is not supported on the reference body yet.")
         return None, None, [], True, False
-    reasons.append(f"BodyPartExamined {str(raw).strip()!r} is not recognised; the body area must be chosen.")
+    reasons.append("BodyPartExamined is not recognised; the body area must be chosen.")
     return None, None, [], False, False
 
 
 def _resolve_view(metadata: dict, reasons: list[str]) -> tuple[str, str | None]:
-    raw = metadata.get("ViewPosition")
-    key = normalise(raw)
+    key = normalise(metadata.get("ViewPosition"))
     if not key:
         reasons.append("ViewPosition is missing; view unknown.")
         return "unknown", None
     if key in _VIEW_MAP:
         return _VIEW_MAP[key], "ViewPosition"
-    reasons.append(f"ViewPosition {str(raw).strip()!r} is not AP, PA, lateral or oblique; view unknown.")
+    reasons.append("ViewPosition is not AP, PA, lateral or oblique; view unknown.")
     return "unknown", None
 
 
 def _read_side(metadata: dict, tag: str, reasons: list[str]) -> str | None:
-    raw = metadata.get(tag)
-    key = normalise(raw)
+    key = normalise(metadata.get(tag))
     if not key:
         return None
     if key in _SIDE_MAP:
         return _SIDE_MAP[key]
-    reasons.append(f"{tag} {str(raw).strip()!r} is not a laterality value; ignored.")
+    reasons.append(f"{tag} is not a laterality value; ignored.")
     return None
 
 
