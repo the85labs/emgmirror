@@ -883,6 +883,51 @@ def _code_string(value) -> str | None:
     return text if _CS.fullmatch(text) else None
 
 
+_PHOTOMETRIC_TERMS = frozenset({"MONOCHROME1", "MONOCHROME2", "RGB", "PALETTE COLOR", "YBR_FULL", "YBR_FULL_422",
+                                "YBR_PARTIAL_420", "YBR_ICT", "YBR_RCT"})
+_LUT_SHAPE_TERMS = frozenset({"IDENTITY", "INVERSE"})
+_INTENT_TERMS = frozenset({"FOR PRESENTATION", "FOR PROCESSING"})
+# Enumerated values per tag (PS3.3 C.7.6.2 ImageLaterality, C.7.3.1 Laterality).
+_LATERALITY_VALUES = {"ImageLaterality": ("R", "L", "U", "B"), "Laterality": ("R", "L")}
+_VOCABULARY_TAGS = ("BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality")
+# In-memory stand-in passed to the resolver for a value that is present but not a vocabulary term, so its
+# reasons say "not recognised" instead of "missing". Never stored: intake.json keeps ``None`` (review finding R2).
+_UNRECOGNISED = "UNRECOGNISED"
+
+
+def _enumerated(value, allowed: frozenset) -> str | None:
+    """A code string only when it is one of the tag's enumerated / defined terms; ``None`` otherwise."""
+    text = _code_string(value)
+    return text if text in allowed else None
+
+
+def _first_value(value):
+    if value is not None and not isinstance(value, (str, bytes)) and hasattr(value, "__len__"):
+        return value[0] if len(value) else None
+    return value
+
+
+def _vocabulary_fields(ds) -> Tuple[dict, dict]:
+    """BodyPartExamined, ViewPosition and the two laterality tags, checked against the ANN-66 vocabulary.
+
+    Privacy (review finding R2): a value is stored only as its vocabulary term (``xray_regions.known_*``); a value
+    that is present but not a known term is stored as ``None`` and flagged under ``unrecognised``. The raw tag
+    value never reaches ``intake.json`` or the manifest, so a name typed into one of these tags ("RAVI KUMAR")
+    is dropped, even when it would pass a code-string check. Returns ``(stored fields, raw values in memory)``.
+    """
+    from emgmirror.ctapp import xray_regions
+
+    raw = {k: _first_value(ds.get(k)) for k in _VOCABULARY_TAGS}
+    out: dict = {"BodyPartExamined": xray_regions.known_body_part(raw["BodyPartExamined"]),
+                 "ViewPosition": xray_regions.known_view_position(raw["ViewPosition"])}
+    for key, allowed in _LATERALITY_VALUES.items():
+        side = xray_regions.known_laterality(raw[key])
+        out[key] = side if side in allowed else None
+    out["unrecognised"] = {k: True for k in _VOCABULARY_TAGS
+                           if out[k] is None and str(raw[k] if raw[k] is not None else "").strip()}
+    return out, raw
+
+
 def _spacing(ds, keyword: str) -> List[float] | None:
     """(row, column) spacing in mm from a two-valued DS attribute; ``None`` when absent or implausible."""
     value = ds.get(keyword)
@@ -1006,8 +1051,8 @@ def _decode_dicom(path: Path) -> dict:
     if frames > 1:
         arr = arr[0]
         warnings.append(XRAY_MULTIFRAME_WARNING)
-    photometric = _code_string(ds.get("PhotometricInterpretation"))
-    shape = _code_string(ds.get("PresentationLUTShape"))
+    photometric = _enumerated(ds.get("PhotometricInterpretation"), _PHOTOMETRIC_TERMS)
+    shape = _enumerated(ds.get("PresentationLUTShape"), _LUT_SHAPE_TERMS)
     samples = int(ds.get("SamplesPerPixel", 1) or 1)
     inverted = False
     if samples > 1 or arr.ndim == 3:
@@ -1025,31 +1070,31 @@ def _decode_dicom(path: Path) -> dict:
             unit = 1.0 - unit
         inversion = ("inverted once after windowing (MONOCHROME1 / Presentation LUT Shape INVERSE)" if inverted
                      else "not inverted (MONOCHROME2)")
-    intent = _code_string(ds.get("PresentationIntentType"))
+    intent = _enumerated(ds.get("PresentationIntentType"), _INTENT_TERMS)
     if intent == "FOR PROCESSING" or sop == "1.2.840.10008.5.1.4.1.1.1.1.1":
         warnings.append(XRAY_FOR_PROCESSING_WARNING)
     if _code_string(ds.get("BurnedInAnnotation")) != "NO":
         warnings.append(XRAY_BURNED_IN_WARNING)
-    image_laterality = _code_string(ds.get("ImageLaterality"))
-    laterality = _code_string(ds.get("Laterality"))
+    vocab, raw = _vocabulary_fields(ds)
     xray = {
         "modality": modality,
-        "BodyPartExamined": _code_string(ds.get("BodyPartExamined")),
-        "ViewPosition": _code_string(ds.get("ViewPosition")),
-        "ImageLaterality": image_laterality if image_laterality in ("R", "L", "U", "B") else None,
-        "Laterality": laterality if laterality in ("R", "L") else None,
+        **vocab,
         "PixelSpacing": _spacing(ds, "PixelSpacing"),
         "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing"),
         "PatientOrientation": _patient_orientation(ds.get("PatientOrientation")),
     }
-    # Input of xray_regions.resolve: the sanitised tags above, region codes, and free text that only feeds the
-    # resolver's ``suggested`` ids. Held in memory; never written (see _handler_xray).
+    # Input of xray_regions.resolve: the vocabulary terms above (or a stand-in for an unrecognised value), region
+    # codes, and free text that only feeds the resolver's ``suggested`` ids: the descriptions and an unrecognised
+    # BodyPartExamined. Held in memory; never written (see _handler_xray). Reasons never quote it (R4).
+    from emgmirror.ctapp import xray_regions
+
     resolve_input = {
-        "BodyPartExamined": xray["BodyPartExamined"], "ViewPosition": xray["ViewPosition"],
-        "ImageLaterality": xray["ImageLaterality"], "Laterality": xray["Laterality"],
+        **{k: _UNRECOGNISED if k in vocab["unrecognised"] else vocab[k] for k in _VOCABULARY_TAGS},
         "AnatomicRegionSequence": _region_codes(ds.get("AnatomicRegionSequence")),
         **{k: str(ds.get(k)) for k in XRAY_SUGGESTION_TAGS if isinstance(ds.get(k), str)},
     }
+    if "BodyPartExamined" in vocab["unrecognised"] and isinstance(raw["BodyPartExamined"], str):
+        resolve_input[xray_regions.UNRECOGNISED_BODY_PART_TEXT] = raw["BodyPartExamined"]
     display = {
         "photometric_interpretation": photometric,
         "presentation_lut_shape": shape,
@@ -1123,7 +1168,7 @@ def _xray_from_bitmap(path: Path, kind: str) -> dict:
     display = {"photometric_interpretation": None, "presentation_lut_shape": None, "presentation_intent": None,
                "window": window, "inverted": False, "inversion": "not inverted (PNG/JPEG are shown as stored)"}
     xray = {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None, "ImageLaterality": None,
-            "Laterality": None, "PixelSpacing": None, "ImagerPixelSpacing": None, "PatientOrientation": None}
+            "Laterality": None, "unrecognised": {}, "PixelSpacing": None, "ImagerPixelSpacing": None, "PatientOrientation": None}
     return {"unit": unit, "xray": xray, "display": display, "warnings": [XRAY_BURNED_IN_WARNING],
             "source_format": kind.upper(), "modality_source": "PNG/JPEG image (no modality recorded; shown as XR)",
             "sop_class": None, "frames": 1, "resolve_input": {}, "is_photo": True}
@@ -1229,8 +1274,12 @@ def _handler_xray(
         "privacy": {
             "allowlist": "only the listed display and acquisition attributes are read from the file",
             "attributes_read": list(XRAY_TAG_ALLOWLIST) if kind == "dicom" else [],
-            "free_text": ("series description and protocol name are read in memory only to suggest a body area; "
-                          "the text is not stored") if kind == "dicom" else None,
+            "free_text": ("series description, protocol name and a body part value that is not a known term are "
+                          "read in memory only to suggest a body area; the text is not stored") if kind == "dicom"
+                         else None,
+            "vocabulary_checked": ("body part, view and laterality are stored only as known terms; an unknown "
+                                   "value is stored as null and listed under xray.unrecognised")
+                                  if kind == "dicom" else None,
             "image_metadata_stripped": True,
             "burned_in_text_removed": False,
         },

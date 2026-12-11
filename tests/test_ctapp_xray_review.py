@@ -189,3 +189,118 @@ def test_r4_refusals_never_echo_tag_values(jobs, monkeypatch, capsys, tmp_path, 
                   and not (listing.get("kind") == "dicom" and f.name == "series.json")  # the CT picker's cache
                   and "input_package" not in f.relative_to(d).parts})
     _grep(blobs, [*SEED_STRINGS, *PHI_STRINGS])
+
+
+# ================================================================== R2: vocabulary-checked tags; no free text stored
+# Names that pass a plain code-string check (upper case, letters and spaces, at most 16 characters).
+PLAIN_NAMES = ["JOHN DOE", "RAVI KUMAR"]
+VOCAB_TAGS = ["BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality"]
+ENUM_TAGS = ["PresentationLUTShape", "PresentationIntentType", "PhotometricInterpretation"]
+
+
+def _every_job_text(d: Path, capsys, audit: Path) -> dict:
+    """Every file of the job folder (status, intake, manifest, PNG, logs ...) plus stdout logs and the audit log."""
+    blobs = {f.relative_to(d).as_posix(): f.read_bytes() for f in d.rglob("*") if f.is_file()}
+    blobs["stdout"] = capsys.readouterr().out
+    if audit.exists():
+        blobs["audit.log"] = audit.read_text()
+    return blobs
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("tag", VOCAB_TAGS + ENUM_TAGS)
+def test_r2_plain_names_in_vocabulary_tags_reach_no_job_file(jobs, monkeypatch, capsys, tmp_path, tag, name):
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path / "audit.log")
+    d = _job(jobs, lambda d: write_xray_dicom(d / "upload.dcm", "DX", extra={tag: name}))
+    server._process(JOB)
+    client = _client()
+    responses = {"status": client.get(f"/api/jobs/{JOB}").text,
+                 "manifest": client.get(f"/api/jobs/{JOB}/result/manifest.json").text}
+    st = json.loads((d / "status.json").read_text())
+    if tag == "PhotometricInterpretation":  # the pixels cannot be interpreted: a plain refusal, no echo
+        assert st["state"] == "failed" and st["error"] == intake.XRAY_UNREADABLE, st
+    else:
+        assert st["state"] == "done", st
+        info = json.loads((d / "intake.json").read_text())
+        if tag in VOCAB_TAGS:
+            assert info["xray"][tag] is None and info["xray"]["unrecognised"] == {tag: True}
+    blobs = {**_every_job_text(d, capsys, tmp_path / "audit.log"), **responses}
+    for f in list(blobs):
+        if f.startswith(("upload.", "input_package")):
+            del blobs[f]
+    _grep(blobs, [*name.split(), name, *PHI_STRINGS])
+
+
+@pytest.mark.parametrize("tag", ["BodyPartExamined", "SeriesDescription", "ProtocolName"])
+def test_r2_name_plus_knee_lat_rt_only_suggests_and_the_name_is_nowhere(jobs, monkeypatch, capsys, tmp_path, tag):
+    """"RAVI KUMAR KNEE LAT RT": knee / LAT / R as a *suggestion* (free text never resolves); the name is in no
+    file of the job folder (status, intake, manifest, display PNG, logs) nor in the audit log."""
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path / "audit.log")
+    extra = {"SeriesDescription": "", "ProtocolName": "", "BodyPartExamined": "", "ViewPosition": "",
+             "ImageLaterality": "", "Laterality": "", tag: "RAVI KUMAR KNEE LAT RT"}
+    d = _job(jobs, lambda d: write_xray_dicom(d / "upload.dcm", "DX", extra=extra))
+    server._process(JOB)
+    client = _client()
+    responses = {"status": client.get(f"/api/jobs/{JOB}").text,
+                 "manifest": client.get(f"/api/jobs/{JOB}/result/manifest.json").text}
+    assert json.loads((d / "status.json").read_text())["state"] == "done"
+    info = json.loads((d / "intake.json").read_text())
+    manifest = json.loads((d / "result" / "manifest.json").read_text())
+    for resolved in (info["resolved"], manifest["xray"]["resolved"]):
+        assert resolved["suggested"] == {"region": "knee", "view": "LAT", "side": "R"}
+        assert (resolved["region"], resolved["view"], resolved["side"]) == (None, "unknown", None)
+        assert resolved["needs_confirmation"] is True
+    assert info["xray"]["BodyPartExamined"] is None and info["xray"]["ImageLaterality"] is None
+    assert info["xray"]["unrecognised"] == ({"BodyPartExamined": True} if tag == "BodyPartExamined" else {})
+    assert {f.relative_to(d).as_posix() for f in d.rglob("*") if f.is_file()} == {
+        "status.json", "intake.json", "result/xray.png", "result/manifest.json"}
+    _grep({**_every_job_text(d, capsys, tmp_path / "audit.log"), **responses},
+          ["RAVI", "KUMAR", "KNEE LAT RT", *PHI_STRINGS])
+
+
+@pytest.mark.parametrize("raw,stored", [(" knee joint ", "KNEE JOINT"), ("l-spine", "LSPINE"), ("Skull", "SKULL"),
+                                        ("hand", "HAND")])
+def test_r2_body_part_is_stored_as_the_vocabulary_term(tmp_path, raw, stored):
+    up = write_xray_dicom(tmp_path / "j" / "upload.dcm", "CR", extra={"BodyPartExamined": raw})
+    info = intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    assert info["xray"]["BodyPartExamined"] == stored and info["xray"]["unrecognised"] == {}
+
+
+def test_r2_laterality_words_are_stored_as_codes(tmp_path):
+    up = write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX", extra={
+        "ImageLaterality": "B", "Laterality": "U", "ViewPosition": "LL"})
+    info = intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    # Laterality (0020,0060) allows R / L only; U is unrecognised there. ImageLaterality allows B.
+    assert info["xray"]["ImageLaterality"] == "B" and info["xray"]["ViewPosition"] == "LL"
+    assert info["xray"]["Laterality"] is None and info["xray"]["unrecognised"] == {"Laterality": True}
+
+
+def test_r2_unknown_values_are_explained_without_echo(tmp_path):
+    up = write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX", extra={
+        "BodyPartExamined": "JOHN DOE", "ViewPosition": "JOHN", "ImageLaterality": "DOE", "Laterality": ""})
+    info = intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    reasons = " ".join(info["resolved"]["reasons"])
+    assert "BodyPartExamined is not recognised" in reasons and "ViewPosition is not AP" in reasons
+    assert "ImageLaterality is not a laterality value" in reasons
+    assert "JOHN" not in (up.parent / "intake.json").read_text() and "UNRECOGNISED" not in json.dumps(info)
+
+
+@pytest.mark.parametrize("raw, term", [
+    ("knee", "KNEE"), (" l-spine", "LSPINE"), ("Knee Joint", "KNEE JOINT"), ("skull", "SKULL"),
+    ("JOHN DOE", None), ("RAVI KUMAR", None), ("", None), (None, None), (["HIP", "X"], "HIP"),
+])
+def test_r2_known_body_part_returns_only_vocabulary_spellings(raw, term):
+    assert xr.known_body_part(raw) == term
+
+
+@pytest.mark.parametrize("raw, term", [("AP", "AP"), ("ll", "LL"), ("R-A-O", "RAO"), ("JOHN DOE", None), (None, None)])
+def test_r2_known_view_position(raw, term):
+    assert xr.known_view_position(raw) == term
+
+
+@pytest.mark.parametrize("raw, side", [("L", "L"), ("right", "R"), ("U", "U"), ("B", "B"), ("JOHN", None),
+                                       (None, None)])
+def test_r2_known_laterality(raw, side):
+    assert xr.known_laterality(raw) == side

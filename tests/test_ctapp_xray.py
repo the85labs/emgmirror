@@ -215,7 +215,7 @@ def test_metadata_allowlist_extracted(tmp_path):
     info, job = run_intake(tmp_path, write_xray_dicom(tmp_path / "j" / "upload.dcm", "DX"))
     assert info["xray"] == {
         "modality": "DX", "BodyPartExamined": "KNEE", "ViewPosition": "AP", "ImageLaterality": "L",
-        "Laterality": "L", "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
+        "Laterality": "L", "unrecognised": {}, "PixelSpacing": [0.15, 0.2], "ImagerPixelSpacing": [0.143, 0.19],
         "PatientOrientation": None, "rows": ROWS, "columns": COLS,
     }
     on_disk = json.loads((job / "intake.json").read_text())
@@ -231,6 +231,7 @@ def test_free_text_in_code_string_fields_is_dropped(tmp_path):
     info, job = run_intake(tmp_path, up)
     assert info["xray"]["BodyPartExamined"] is None and info["xray"]["ViewPosition"] is None
     assert info["xray"]["ImageLaterality"] is None and info["xray"]["Laterality"] == "L"
+    assert info["xray"]["unrecognised"] == {"BodyPartExamined": True, "ViewPosition": True, "ImageLaterality": True}
     assert info["warnings"] == [intake.XRAY_FOR_PROCESSING_WARNING]
     assert_no_phi(job)
 
@@ -312,7 +313,7 @@ def test_png_text_chunks_are_stripped(tmp_path):
     info, _ = run_intake(tmp_path, job / "upload.png")
     assert info["modality"] == "XR" and info["source_format"] == "PNG"
     assert info["xray"] == {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None,
-                            "ImageLaterality": None, "Laterality": None, "PixelSpacing": None,
+                            "ImageLaterality": None, "Laterality": None, "unrecognised": {}, "PixelSpacing": None,
                             "ImagerPixelSpacing": None, "PatientOrientation": None, "rows": ROWS, "columns": COLS}
     assert png_chunks(job / "result" / "xray.png") == ["IHDR", "IDAT", "IEND"]
     assert np.array_equal(display(job), np.clip(phantom() / 16, 0, 255).astype(np.uint8))  # 8-bit: shown as is

@@ -78,7 +78,10 @@ _SIDE_MAP = {
 _TEXT_SIDE = {"LEFT": "L", "LT": "L", "RIGHT": "R", "RT": "R", "BILATERAL": "B", "BILAT": "B", "BOTH": "B"}
 _TEXT_VIEW = {"AP": "AP", "PA": "PA", "LAT": "LAT", "LATERAL": "LAT", "OBL": "OBL", "OBLIQUE": "OBL"}
 
-_FREE_TEXT_KEYS = ("SeriesDescription", "ProtocolName", "StudyDescription")
+# A BodyPartExamined value that is not a vocabulary term is free text too (it can hold "RAVI KUMAR KNEE LAT RT"):
+# the ANN-65 intake passes it in memory under this key so it can only *suggest* (review finding R2).
+UNRECOGNISED_BODY_PART_TEXT = "BodyPartExaminedText"
+_FREE_TEXT_KEYS = ("SeriesDescription", "ProtocolName", "StudyDescription", UNRECOGNISED_BODY_PART_TEXT)
 
 
 def normalise(value: Any) -> str:
@@ -132,6 +135,26 @@ def _canonical_terms() -> dict[str, str]:
     for t in (*v["ambiguous_terms"], *v["out_of_mvp_terms"]):
         out.setdefault(normalise(t), t)
     return out
+
+
+def known_body_part(value: Any) -> str | None:
+    """The vocabulary spelling of a BodyPartExamined value, or None when the value is not a vocabulary term.
+
+    The X-ray intake (ANN-65) stores only this, never the raw tag value, so a name or other free text typed
+    into the tag cannot reach ``intake.json`` or the manifest (review finding R2)."""
+    key = normalise(value)
+    return _canonical_terms().get(key) if key else None
+
+
+def known_view_position(value: Any) -> str | None:
+    """The normalised ViewPosition term (a key of the view table, e.g. "AP", "LL", "RAO"), or None."""
+    key = normalise(value)
+    return key if key in _VIEW_MAP else None
+
+
+def known_laterality(value: Any) -> str | None:
+    """"L", "R", "B" or "U" for a recognised laterality value, or None."""
+    return _SIDE_MAP.get(normalise(value))
 
 
 def bones(region_id: str, side: str | None, *, include_dimmed: bool = True) -> list[str]:
