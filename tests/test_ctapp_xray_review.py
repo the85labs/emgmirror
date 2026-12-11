@@ -304,3 +304,89 @@ def test_r2_known_view_position(raw, term):
                                        (None, None)])
 def test_r2_known_laterality(raw, side):
     assert xr.known_laterality(raw) == side
+
+
+# ================================================================== R1: a CT ZIP with a thumbnail is not an X-ray
+def _thumbnail(fmt: str) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("L", (32, 32), 128).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _without_preamble(path: Path) -> Path:
+    """Re-save a DICOM file without the 128-byte preamble and ``DICM`` marker (as some old exporters write it)."""
+    ds = pydicom.dcmread(path)
+    ds.preamble = None
+    ds.save_as(path, enforce_file_format=False)
+    assert path.read_bytes()[128:132] != b"DICM"
+    return path
+
+
+def _ct_series_zip(tmp_path: Path, thumb: str, *, preamble: bool) -> Path:
+    import numpy as np
+    from test_ctapp_modality import _write_series, _zip_dir
+
+    src = tmp_path / "src"
+    _write_series(src, (np.full((10, 16, 16), 1024) + np.arange(16)).astype(np.uint16), mod="CT")
+    if not preamble:
+        for f in src.iterdir():
+            _without_preamble(f)
+    (src / f"thumbnail.{thumb.lower()}").write_bytes(_thumbnail(thumb))
+    job = tmp_path / "job"
+    job.mkdir()
+    return _zip_dir(src, job / "upload.zip")
+
+
+@pytest.mark.parametrize("preamble", [True, False], ids=["preamble", "no_preamble"])
+@pytest.mark.parametrize("thumb", ["PNG", "JPEG"])
+def test_r1_ct_zip_with_a_thumbnail_goes_to_the_ct_path(tmp_path, thumb, preamble):
+    """Review finding R1: CT slices plus a thumbnail PNG / JPEG must never be routed as an X-ray (showing the
+    thumbnail). With the standard preamble main already sent it to CT; slices without a preamble were not seen
+    as DICOM, so only the thumbnail was left and the ZIP became an "X-ray"."""
+    up = _ct_series_zip(tmp_path, thumb, preamble=preamble)
+    job = up.parent
+    assert intake.list_candidates(up, job, 10**9)["kind"] != "xray"
+    if preamble:
+        info = intake.normalize_upload(up, job, job / "ct.nii.gz", 10**9)
+        assert info["adapter"] == "dicom-series" and info["modality"] == "CT" and info.get("kind") != "xray_2d"
+    else:
+        with pytest.raises(ValueError) as err:  # the CT / MR adapters load or refuse it exactly as before
+            intake.normalize_upload(up, job, job / "ct.nii.gz", 10**9)
+        assert "X-ray" not in str(err.value)
+    assert not (job / "result" / "xray.png").exists()
+    assert not (job / "intake.json").exists() or json.loads((job / "intake.json").read_text()).get("kind") != "xray_2d"
+    assert (job / "input_package" / f"thumbnail.{thumb.lower()}").exists()  # CT packages are not pruned
+
+
+def test_r1_xray_dicom_without_preamble_is_not_taken_as_the_thumbnail(tmp_path):
+    """The same blind spot with an X-ray: a preamble-less DX next to a JPEG must not show the JPEG."""
+    src = _without_preamble(write_xray_dicom(tmp_path / "src" / "IM1", "DX"))
+    up = _zip(tmp_path / "job" / "upload.zip", {"IM1": src, "thumb.jpg": _thumbnail("JPEG")})
+    assert intake.list_candidates(up, up.parent, 10**9)["kind"] != "xray"
+    with pytest.raises(ValueError):
+        intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    assert not (up.parent / "result" / "xray.png").exists()
+
+
+@pytest.mark.parametrize("junk", ["__MACOSX/._x.dcm", "__MACOSX/folder/notes", "._x.dcm", ".DS_Store",
+                                  "folder/.DS_Store", "Thumbs.db", "desktop.ini"])
+def test_r1_single_xray_zip_with_os_junk_is_still_an_xray(tmp_path, junk):
+    """R1 must not break ZIPs made on macOS / Windows: their metadata files are ignored, one per case."""
+    up = _zip(tmp_path / "job" / "upload.zip", {"x.dcm": write_xray_dicom(tmp_path / "src" / "x.dcm", "DX"),
+                                                junk: b"\0\x05\x16\x07" + b"\0" * 60})
+    listing = intake.list_candidates(up, up.parent, 10**9)
+    assert listing["kind"] == "xray" and listing["error"] is None
+    info = intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    assert info["kind"] == "xray_2d" and (up.parent / "result" / "xray.png").is_file()
+
+
+@pytest.mark.parametrize("junk", ["__MACOSX/._IM1", "._IM1"])
+def test_r1_appledouble_copy_of_a_dicom_header_is_ignored(tmp_path, junk):
+    """An AppleDouble file can hold bytes that look like a DICOM header; it is still operating-system metadata."""
+    header = b"\x08\x00\x05\x00CS\x0a\x00ISO_IR 100" + b"\0" * 40
+    up = _zip(tmp_path / "job" / "upload.zip", {"IM1": write_xray_dicom(tmp_path / "src" / "IM1", "DX"), junk: header})
+    assert intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)["kind"] == "xray_2d"

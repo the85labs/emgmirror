@@ -752,7 +752,25 @@ def _file_kind(path: Path) -> str | None:
         return "dicom"
     if head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
         return "heic"
+    if _raw_dicom(head):
+        return "dicom_raw"
     return None
+
+
+# Value representations (PS3.5 6.2), to recognise an explicit-VR data element at the start of a file.
+_VRS = frozenset(b"AE AS AT CS DA DS DT FL FD IS LO LT OB OD OF OL OV OW PN SH SL SQ SS ST SV TM UC UI UL UN UR US "
+                 b"UT UV".split())
+
+
+def _raw_dicom(head: bytes) -> bool:
+    """DICOM written without the 128-byte preamble and ``DICM`` marker (some old exporters and CD writers): the
+    file starts with a File Meta (0002,xxxx) or Identifying (0008,xxxx) element, little endian, explicit VR or
+    implicit VR with a short length. Such files are never decoded as X-rays (review finding R1)."""
+    if len(head) < 8 or head[0:2] not in (b"\x02\x00", b"\x08\x00"):
+        return False
+    if head[4:6] in _VRS:
+        return True
+    return int.from_bytes(head[4:8], "little") < 4096
 
 
 @contextlib.contextmanager
@@ -815,13 +833,23 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
     HTML, executables, nested archives, DICOMDIR, presentation states and reports. When the package holds a
     DICOM radiograph, PNG / JPEG files are ignored too: on a CD they are viewer icons and thumbnails, not the
     X-ray. HEIC photos count as images (kind ``"heic"``) so the handler can refuse them plainly.
+
+    Review finding R1: DICOM written without the preamble (``"dicom_raw"``) is never ignored as junk. It makes
+    the package not X-ray-only, so it goes to the existing CT / MR adapters, which load or refuse it as before;
+    otherwise CT slices without a preamble plus a thumbnail PNG / JPEG were shown as an "X-ray" (the thumbnail).
+    Operating-system metadata (``__MACOSX``, ``._*``, ``.DS_Store``, ``Thumbs.db``, ``desktop.ini``) is skipped
+    unread, since an AppleDouble ``._`` file can start with a copy of a DICOM header.
     """
     if not paths or _volume_candidates(paths):
         return None
     dicoms: List[Tuple[Path, str]] = []
     bitmaps: List[Tuple[Path, str]] = []
     for path in sorted(paths):
+        if _is_os_metadata(path):
+            continue
         kind = _file_kind(path)
+        if kind == "dicom_raw":
+            return None
         if kind is None:
             continue
         if kind == "dicom":
@@ -834,6 +862,15 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
         else:
             bitmaps.append((path, kind))
     return (dicoms or bitmaps) or None
+
+
+_OS_METADATA_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def _is_os_metadata(path: Path) -> bool:
+    """Files that archivers and file browsers add on their own (never an image a user meant to upload)."""
+    return ("__MACOSX" in path.parts or path.name.startswith("._")
+            or path.name.lower() in _OS_METADATA_NAMES)
 
 
 def _prune_xray_package(job_dir: Path, root: Path, extracted: List[Path], images: List[Tuple[Path, str]]) -> None:
@@ -1227,7 +1264,7 @@ def _handler_xray(
         package = "ZIP"
     else:
         source, kind = upload, _file_kind(upload)
-        if kind is None:
+        if kind in (None, "dicom_raw"):  # a single DICOM file without a preamble stays unreadable, as before
             raise ValueError(XRAY_HEIC if upload_suffix(upload.name) in HEIC_SUFFIXES else XRAY_UNREADABLE)
     if kind == "heic":
         raise ValueError(XRAY_HEIC)
