@@ -209,7 +209,9 @@ def test_delete_failed_xray_job_with_original_on_disk(data, client):
     server._process(job)
     d = data / "jobs" / job
     st = json.loads((d / "status.json").read_text())
-    assert st["state"] == "failed" and (d / "upload.dcm").is_file()  # the original is still on disk
+    # ANN-65 R5: the failure already deleted the original; the job (status, side files) is still deletable
+    assert st["state"] == "failed" and st["upload_deleted"] is True and not (d / "upload.dcm").exists()
+    (d / "upload.dcm").write_bytes(b"\0" * 128 + b"DICM")  # an original left by an older version is removed too
     _job_side_files(d)
     _delete(client, job)
     _assert_gone(client, data, job, [f"/results/{job}/xray.png", f"/results/{job}/manifest.json"])

@@ -1239,6 +1239,38 @@ def _matcher_xray(upload: Path, extracted: List[Path], package_root: Path) -> bo
     return suffix == ".zip" and _xray_images(extracted) is not None
 
 
+def is_xray_upload(upload: Path, job_dir: Path, modality_hint: str | None = None) -> bool:
+    """Whether a failed job's upload is (or was being handled as) an X-ray (review finding R5).
+
+    Used after a failure, so it never extracts or decodes anything: a single ``.dcm`` / PNG / JPEG / HEIC file
+    counts by its type (the X-ray adapter takes every such upload); a job whose intake record says ``xray_2d``
+    counts; a ZIP counts when its extraction index lists an X-ray-only package, or lists nothing at all after
+    the X-ray adapter pruned it (ANN-80 Z3, an X-ray modality hint). CT / MR jobs never count."""
+    from emgmirror.ctapp import modality as modality_mod
+
+    suffix = upload_suffix(upload.name)
+    if suffix in XRAY_SUFFIXES or suffix in HEIC_SUFFIXES:
+        return True
+    record = job_dir / "intake.json"
+    try:
+        if record.is_file() and json.loads(record.read_text(encoding="utf-8")).get("kind") == XRAY_KIND:
+            return True
+    except (OSError, ValueError):
+        pass
+    index = job_dir / PACKAGE_INDEX
+    if suffix != ".zip" or not index.is_file():
+        return False
+    try:
+        rel = json.loads(index.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not rel:
+        return modality_mod.normalize_modality(modality_hint, default=None) in modality_mod.XRAY_MODALITIES
+    root = job_dir / PACKAGE_DIR
+    paths = [root.joinpath(*PurePosixPath(r).parts) for r in rel]
+    return all(p.is_file() for p in paths) and _xray_images(paths) is not None
+
+
 def _handler_xray(
     upload: Path,
     extracted: List[Path],

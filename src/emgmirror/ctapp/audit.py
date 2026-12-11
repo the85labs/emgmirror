@@ -5,7 +5,7 @@ One JSON object per line in ``CTAPP_DATA/audit.log``::
     {"time": "2026-12-06T10:00:00.123+00:00", "who": "<owner hash>", "job": "<job ref>", "action": "view"}
 
 * ``who``    - ``auth.owner_id`` of the signed-in user (a salted hash, never the e-mail address);
-               ``"system"`` for the retention sweep.
+               ``"system"`` for the retention sweep and for deleting a failed X-ray job's upload (R5).
 * ``job``    - ``auth.job_ref(job id)``: a one-way reference, so the log is the only record left after a delete
                and still names no job id (an operator who knows a job id can compute its reference).
 * ``action`` - one of ``ACTIONS``.
@@ -25,7 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ACTIONS = ("create", "upload", "start", "retry", "view", "download", "confirm", "delete", "sweep-delete",
-           "denied", "consent-kept")
+           "denied", "consent-kept",
+           "failed-xray-delete")
 ALLOWED_EXTRA = ("status", "consent_at", "notice_version", "deleted_at", "job_id_hash")
 _LOCK = threading.Lock()
 

@@ -444,3 +444,73 @@ def test_multi_two_dicom_radiographs_and_a_jpeg_are_refused(tmp_path):
     assert intake.list_candidates(up, up.parent, 10**9)["error"] == intake.XRAY_MULTIPLE
     with pytest.raises(ValueError, match="^One X-ray at a time for now"):
         intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+
+
+# ================================================================== R5: a failed X-ray job loses its upload at once
+def _boom(*a, **k):
+    raise RuntimeError("disk full")
+
+
+R5_CASES = {
+    "refused_single": lambda d: (d / "upload.dcm").write_bytes(b"\0" * 128 + b"DICM" + b"\x01" * 40),
+    "refused_several_in_zip": lambda d: _zip(d / "upload.zip", {
+        f"ZZPHINAME_QQGIVEN/x{k}.dcm": write_xray_dicom(d.parent / "src" / f"x{k}.dcm", "DX") for k in (0, 1)}),
+    "refused_heic": lambda d: (d / "upload.heic").write_bytes(b"\x00\x00\x00\x18ftypheic" + b"\0" * 64),
+    "refused_no_image_zip": lambda d: _zip(d / "upload.zip", {"README.TXT": b"x"}),  # with an X-ray hint (Z3)
+    "internal_after_intake": lambda d: write_xray_dicom(d / "upload.dcm", "DX"),  # result writer fails
+    "internal_after_intake_zip": lambda d: _zip(d / "upload.zip", {
+        "x.dcm": write_xray_dicom(d.parent / "src" / "x.dcm", "DX"), "viewer/logo.png": _png(5)}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(R5_CASES))
+def test_r5_failed_xray_job_deletes_upload_package_and_partial_result(jobs, monkeypatch, tmp_path, case):
+    from emgmirror.ctapp import audit, modality
+
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path / "audit.log")
+    if case.startswith("internal"):
+        monkeypatch.setattr(modality, "write_xray_result", _boom)
+    d = _job(jobs, R5_CASES[case], hint="XR" if case == "refused_no_image_zip" else None)
+    client = _client()
+    client.get(f"/api/jobs/{JOB}/series")  # the listing extracts (and prunes) the package first, as in the UI
+    server._process(JOB)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and st["retryable"] is False and st["upload_deleted"] is True, st
+    assert st["action"] == server.XRAY_FAILED_ACTION
+    assert st["error_class"] == ("internal" if case.startswith("internal") else "input_refused")
+    assert {f.relative_to(d).as_posix() for f in d.rglob("*") if f.is_file()} <= {"status.json", "intake.json"}
+    assert not (d / "result").exists() and not (d / "input_package").exists()
+    assert_no_phi(d, skip_upload=False)
+    assert [e["action"] for e in audit.read(tmp_path / "audit.log")].count("failed-xray-delete") == 1
+    # retry cannot bring it back (ANN-30 retry endpoint); delete still removes the rest of the job
+    r = client.post(f"/api/jobs/{JOB}/retry")
+    assert r.status_code == 409 and "Upload the X-ray again" in r.json()["detail"]
+    assert client.delete(f"/api/jobs/{JOB}").status_code == 200 and not d.exists()
+
+
+@pytest.mark.parametrize("name", ["upload.nii.gz", "upload.zip"])
+def test_r5_failed_ct_job_keeps_its_upload_and_can_retry(jobs, monkeypatch, tmp_path, name):
+    monkeypatch.setattr(server, "AUDIT_LOG", tmp_path / "audit.log")
+
+    def writer(d):
+        if name == "upload.zip":  # a CT series that fails later (internal), unchanged retry behaviour
+            import numpy as np
+            from test_ctapp_modality import _write_series, _zip_dir
+
+            _write_series(tmp_path / "ct", (np.full((10, 16, 16), 1024) + np.arange(16)).astype(np.uint16), mod="CT")
+            _zip_dir(tmp_path / "ct", d / name)
+        else:
+            (d / name).write_bytes(b"not a volume")
+
+    if name == "upload.zip":
+        monkeypatch.setattr(server, "_write_preview", _boom)
+    d = _job(jobs, writer)
+    server._process(JOB)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and "upload_deleted" not in st
+    assert (d / name).exists()
+    if name == "upload.zip":
+        assert st["retryable"] is True
+        monkeypatch.setattr(server.work, "put", lambda job: None)
+        assert _client().post(f"/api/jobs/{JOB}/retry").status_code == 200

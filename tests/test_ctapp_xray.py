@@ -505,9 +505,10 @@ def test_server_unreadable_xray_is_input_refused(jobs, monkeypatch, capsys):
     st = json.loads((d / "status.json").read_text())
     assert st["state"] == "failed" and st["error_class"] == "input_refused" and st["retryable"] is False
     assert st["error"] == intake.XRAY_UNREADABLE
-    assert (d / "upload.dcm").exists()  # a failed job keeps its upload under the retention policy
+    # review finding R5: a failed X-ray job deletes its raw upload at once, not at the retention sweep
+    assert not list(d.glob("upload.*")) and st["upload_deleted"] is True
     out = capsys.readouterr().out
-    assert job in out and "upload" not in out
+    assert job in out and "upload.dcm" not in out
 
 
 def test_server_logs_carry_no_phi(jobs, monkeypatch, capsys):
