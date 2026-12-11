@@ -20,6 +20,9 @@ os.environ.setdefault("CTAPP_DATA", tempfile.mkdtemp(prefix="ctapp-test-"))
 from emgmirror.ctapp import intake, modality  # noqa: E402
 from emgmirror.ctapp import server  # noqa: E402
 
+# ANN-77: every job is created with the consent record the upload notice sends
+CONSENT = {"consent_at": "2026-12-06T10:00:00.000Z", "notice_version": "test-notice"}
+
 SOP_CLASS = {
     "CT": pydicom.uid.CTImageStorage,
     "MR": pydicom.uid.MRImageStorage,
@@ -141,14 +144,24 @@ def test_dicom_ct_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize("mod", ["DX", "CR"])
-def test_dicom_xray_fails_fast(tmp_path, mod):
+def test_dicom_xray_zip_goes_to_the_xray_adapter(tmp_path, mod):
+    # ANN-65 replaced the "X-ray coming soon" refusal: one radiograph becomes a 2D display image, no volume
     _write_series(tmp_path / "src", _mr_volume(1, 32, 32), mod=mod, with_geometry=False)
     job = tmp_path / "job"
     job.mkdir()
     up = _zip_dir(tmp_path / "src", job / "upload.zip")
-    with pytest.raises(ValueError, match="X-ray support is coming soon"):
-        intake.normalize_upload(up, job, job / "ct.nii.gz", 10**9)
+    info = intake.normalize_upload(up, job, job / "ct.nii.gz", 10**9)
+    assert info["kind"] == "xray_2d" and info["modality"] == mod
+    assert (job / "result" / "xray.png").is_file()
     assert not (job / "ct.nii.gz").exists()
+    assert modality.route_for(job) == "xray"
+
+
+def test_dicom_xray_mixed_series_still_refused(tmp_path):
+    # X-ray images that do not reach the X-ray adapter keep a plain refusal (never a CT/MR pipeline run)
+    with pytest.raises(ValueError, match="Upload one X-ray at a time"):
+        modality.select_dicom_series([type("S", (), {"modality": "DX", "volumetric": False,
+                                                       "slice_spacing": None})()])
 
 
 def test_nifti_defaults_to_ct(tmp_path):
@@ -205,12 +218,14 @@ def test_server_mr_2d_multislice_warns(jobs, monkeypatch):
 
 
 def test_server_xray_hint_fails_with_plain_message(jobs, monkeypatch):
+    # a 3D volume file uploaded with an X-ray hint is refused plainly (the X-ray route takes 2D images only)
     monkeypatch.setattr(subprocess, "run", _no_subprocess)
     job, d = _new_job(jobs, np.zeros((4, 8, 8), np.int16), (1.0, 1.0, 1.0), "DX")
     server._process(job)
     st = json.loads((d / "status.json").read_text())
-    assert st["state"] == "failed"
-    assert st["error"] == "X-ray support is coming soon; please upload a CT or MRI."
+    assert st["state"] == "failed" and st["error_class"] == "input_refused"
+    assert st["error"] == ("This file is a 3D volume, not an X-ray. Upload the X-ray as a single DICOM file, "
+                           "PNG or JPEG.")
 
 
 def test_server_ct_still_runs_segmentation_and_meshing(jobs, monkeypatch):
@@ -240,6 +255,10 @@ def test_server_ct_still_runs_segmentation_and_meshing(jobs, monkeypatch):
     server._process(job)
     st = json.loads((d / "status.json").read_text())
     assert st["state"] == "done", st
+    # ANN-73: on CPU a draft segmentation + mesh pass runs first, then the full pass
+    if server._draft_enabled():
+        assert len(calls) == 4 and "emgmirror.ctseg" in calls[0] and "--fast" in calls[0]
+        calls = calls[2:]
     assert len(calls) == 2 and "emgmirror.ctseg" in calls[0]
     m = json.loads((d / "result" / "manifest.json").read_text())
     assert m["combined"] == {"web": "model.glb"} and m["volumes"]["ct"] == "ct.nii.gz"
@@ -251,10 +270,10 @@ def test_api_modality_hint(jobs):
     from fastapi.testclient import TestClient
 
     client = TestClient(server.app)
-    assert client.post("/api/jobs", params={"name": "a.nii.gz", "modality": "PET"}).status_code == 400
-    r = client.post("/api/jobs", params={"name": "a.nii.gz", "modality": "mri"})
+    assert client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz", "modality": "PET"}).status_code == 400
+    r = client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz", "modality": "mri"})
     assert r.status_code == 200
     st = json.loads((jobs / r.json()["job"] / "status.json").read_text())
     assert st["modality_hint"] == "MR"
-    r = client.post("/api/jobs", params={"name": "a.nii.gz"})
+    r = client.post("/api/jobs", params={**CONSENT, "name": "a.nii.gz"})
     assert json.loads((jobs / r.json()["job"] / "status.json").read_text())["modality_hint"] is None

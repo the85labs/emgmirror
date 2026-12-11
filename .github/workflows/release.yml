@@ -1,0 +1,307 @@
+name: Release
+# ANN-68: build + deploy a merged commit to staging automatically, to production on approval.
+# Setup, promotion and rollback: deploy/RELEASE.md.
+#
+#   CI passes on a push to main  -> build the deploy/ctapp image from a code-only staging folder
+#                                    (deploy/ctapp/stage.sh), tag it with the commit SHA, push it to
+#                                    Artifact Registry, deploy it to the staging Cloud Run service by
+#                                    digest, smoke-check /api/version == SHA.
+#   Run workflow, target=production -> waits for approval of the protected "production" environment,
+#                                    then deploys the SAME image digest (no rebuild). sha empty =
+#                                    the commit staging runs now.
+#   Run workflow, sha=<older SHA>   -> rollback: redeploys that earlier image to the chosen target.
+#
+# Inert until configured: while any repository variable below is empty, the "config" job logs
+# "Release pipeline not configured: set ..." and every deploy job is skipped (the run is green).
+# Google Cloud access is Workload Identity Federation only (OIDC); there are no keys or secrets.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Where to deploy an already built image"
+        type: choice
+        options: [production, staging]
+        default: production
+      sha:
+        description: "Full commit SHA of an image built by this pipeline (empty = what staging runs now; set an older SHA to roll back)"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_REGION: ${{ vars.GCP_REGION }}
+  GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+  GCP_DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+  GCP_PROD_DEPLOY_SA: ${{ vars.GCP_PROD_DEPLOY_SA }}
+  AR_REPO: ${{ vars.AR_REPO }}
+  STAGING_SERVICE: ${{ vars.STAGING_SERVICE }}
+  PROD_SERVICE: ${{ vars.PROD_SERVICE }}
+  IMAGE_NAME: ctapp
+
+jobs:
+  config:
+    name: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      build_staging: ${{ steps.decide.outputs.build_staging }}
+      deploy_existing: ${{ steps.decide.outputs.deploy_existing }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      - name: Decide what this run does
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          out build_staging false
+          out deploy_existing false
+
+          missing=()
+          for v in GCP_PROJECT_ID GCP_REGION GCP_WIF_PROVIDER GCP_DEPLOY_SA AR_REPO STAGING_SERVICE PROD_SERVICE; do
+            [ -n "${!v}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            msg="Release pipeline not configured: set repository variables ${missing[*]} (see deploy/RELEASE.md). Skipping build and deploy."
+            echo "::notice title=Release pipeline not configured::$msg"
+            echo "$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ "$EVENT" = workflow_run ]; then
+            if [ "$RUN_CONCLUSION" != success ] || [ "$RUN_EVENT" != push ] || [ "$RUN_BRANCH" != main ] || [ "$RUN_REPO" != "$REPO" ]; then
+              echo "Nothing to release: CI was '$RUN_CONCLUSION' for a '$RUN_EVENT' on '$RUN_BRANCH' of '$RUN_REPO' (needs success, push, main, $REPO)."
+              exit 0
+            fi
+            echo "Releasing $RUN_SHA to staging."
+            out sha "$RUN_SHA"
+            out build_staging true
+            exit 0
+          fi
+
+          # workflow_dispatch: promote or roll back an image that this pipeline already built
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::Run the release workflow from main (got $REF)."
+            exit 1
+          fi
+          if [ -n "$INPUT_SHA" ] && ! [[ "$INPUT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character lowercase commit SHA (got '$INPUT_SHA')."
+            exit 1
+          fi
+          if [ "$INPUT_TARGET" = staging ] && [ -z "$INPUT_SHA" ]; then
+            echo "::error::A staging redeploy (rollback) needs a sha."
+            exit 1
+          fi
+          echo "Deploying ${INPUT_SHA:-<the commit staging runs now>} to $INPUT_TARGET."
+          out sha "$INPUT_SHA"
+          out deploy_existing true
+
+  staging:
+    name: build + deploy to staging
+    needs: config
+    if: needs.config.outputs.build_staging == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: staging
+      url: ${{ steps.deploy.outputs.url }}
+    concurrency:
+      group: release-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for Workload Identity Federation
+    env:
+      SHA: ${{ needs.config.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.config.outputs.sha }}
+          persist-credentials: false
+
+      - name: Stage a code-only build context
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          deploy/ctapp/stage.sh "$RUNNER_TEMP/ctapp-stage"
+          {
+            echo "IMAGE=${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${IMAGE_NAME}"
+            echo "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "COMMIT_TIME=$(git show -s --format=%cI HEAD)"
+          } >> "$GITHUB_ENV"
+
+      - name: Free disk space for the image (torch + model weights)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db  # v3.0.1
+
+      - name: Log in to Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build and push (tag = commit SHA)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ${{ runner.temp }}/ctapp-stage
+          file: ${{ runner.temp }}/ctapp-stage/Dockerfile
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}
+          build-args: |
+            APP_SHA=${{ env.SHA }}
+            APP_BUILD_TIME=${{ env.BUILD_TIME }}
+          # layer cache in Artifact Registry: only the code layers rebuild on a normal merge
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Deploy to staging by digest
+        id: deploy
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          gcloud run deploy "$STAGING_SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
+            --image "${IMAGE}@${DIGEST}" --update-labels "commit-sha=${SHA}" --quiet
+          url=$(gcloud run services describe "$STAGING_SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke check /api/version
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: deploy/ctapp/smoke.sh "$URL" "$SHA" 600
+
+      - name: Staging SLO (merge to live within 20 min)
+        if: always() && steps.deploy.outcome == 'success'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mins=$(( ( $(date +%s) - $(date -d "$COMMIT_TIME" +%s) ) / 60 ))
+          {
+            echo "### Staging release"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Image | \`${IMAGE}@${DIGEST}\` |"
+            echo "| URL | $URL |"
+            echo "| Merge to staging | ${mins} min (SLO 20 min) |"
+            echo
+            echo "Promote: Actions > Release > Run workflow, target **production**, sha \`$SHA\` (or empty)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$mins" -gt 20 ]; then
+            echo "::warning title=Staging SLO missed::$SHA reached staging ${mins} min after it was committed to main (SLO 20 min)."
+          else
+            echo "Staging SLO met: ${mins} min."
+          fi
+
+  deploy:
+    name: deploy ${{ inputs.target }} (existing image)
+    needs: config
+    if: needs.config.outputs.deploy_existing == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # "production" is a protected environment: a required reviewer (the founder) must approve
+    # before this job starts. See deploy/RELEASE.md.
+    environment:
+      name: ${{ inputs.target }}
+      url: ${{ steps.deploy.outputs.url }}
+    concurrency:
+      group: release-${{ inputs.target }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for Workload Identity Federation
+    env:
+      TARGET: ${{ inputs.target }}
+      INPUT_SHA: ${{ needs.config.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ inputs.target == 'production' && (vars.GCP_PROD_DEPLOY_SA || vars.GCP_DEPLOY_SA) || vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db  # v3.0.1
+
+      - name: Resolve the image (no rebuild)
+        id: resolve
+        run: |
+          set -euo pipefail
+          image="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${IMAGE_NAME}"
+          sha="$INPUT_SHA"
+          if [ -z "$sha" ]; then
+            sha=$(gcloud run services describe "$STAGING_SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
+              --format 'value(metadata.labels.commit-sha)')
+            [ -n "$sha" ] || { echo "::error::Staging has no commit-sha label; pass a sha."; exit 1; }
+            echo "Using the commit staging runs now: $sha"
+          fi
+          digest=$(gcloud artifacts docker images describe "${image}:${sha}" --format 'value(image_summary.digest)' 2>/dev/null || true)
+          if [ -z "$digest" ]; then
+            echo "::error::No image ${image}:${sha}. Only commits this pipeline built for staging can be deployed."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ref=${image}@${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy by digest
+        id: deploy
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+          REF: ${{ steps.resolve.outputs.ref }}
+        run: |
+          set -euo pipefail
+          service=$([ "$TARGET" = production ] && echo "$PROD_SERVICE" || echo "$STAGING_SERVICE")
+          previous=$(gcloud run services describe "$service" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
+            --format 'value(metadata.labels.commit-sha)' || true)
+          gcloud run deploy "$service" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
+            --image "$REF" --update-labels "commit-sha=${SHA}" --quiet
+          url=$(gcloud run services describe "$service" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deployed to $TARGET"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Image | \`$REF\` |"
+            echo "| URL | $url |"
+            echo "| Previous commit | \`${previous:-unknown}\` |"
+            echo
+            echo "Roll back: Actions > Release > Run workflow, target **$TARGET**, sha \`${previous:-<previous SHA>}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke check /api/version
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: deploy/ctapp/smoke.sh "$URL" "$SHA" 600

@@ -127,6 +127,11 @@ export default function SliceView(p: SliceViewProps) {
         })
         // read-only test hook: the slice crosshair in LPS mm
         ;(window as unknown as { __ctvSliceCrosshair?: () => Vec3 }).__ctvSliceCrosshair = () => rasToLps(nv.getCrosshairPos())
+        // read-only test hook (ANN-26): the display window applied to the slices, and the file they show
+        ;(window as unknown as { __ctvSliceWindow?: unknown }).__ctvSliceWindow = () => {
+          const v = nv.volumes[0] as unknown as { calMin: number; calMax: number }
+          return { calMin: v.calMin, calMax: v.calMax, url: pRef.current.ctUrl }
+        }
         const hdr = (nv.volumes[0] as unknown as { hdr?: { affine?: number[][]; dims?: number[] } }).hdr
         pRef.current.onGrid?.(hdr?.affine && hdr.dims ? gridFromRasAffine(hdr.affine, hdr.dims.slice(1, 4)) : null)
         if (!finite(p.window)) {

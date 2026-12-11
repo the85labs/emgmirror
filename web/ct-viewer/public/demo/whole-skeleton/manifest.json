@@ -29,6 +29,7 @@
   ]
  ],
  "source": {
+  "kind": "reference",
   "dataset": "Visible Human Full-Skeleton 3D Bone Models",
   "doi": "10.57967/hf/10464",
   "subject": "02_Female",

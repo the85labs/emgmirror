@@ -71,8 +71,11 @@ class SegConfig:
             raise ValueError("profile 'skeletal' requires the research build with MOOSE peripheral-bone weights enabled")
         if self.profile == "skeletal" and "clin_ct_peripheral_bones" not in self.moose_models:
             raise ValueError("profile 'skeletal' requires 'clin_ct_peripheral_bones' in moose_models")
+        # --fast (3 mm) is for coarse drafts (ANN-73: the upload app's CPU draft uses profile 'standard'); the
+        # skeletal-first result must stay full resolution.
         if self.profile == "skeletal" and self.fast:
-            raise ValueError("profile 'skeletal' requires full-resolution TotalSegmentator models; remove --fast")
+            raise ValueError("profile 'skeletal' requires full-resolution TotalSegmentator models; remove --fast "
+                             "(use profile 'standard' for a fast 3 mm draft)")
         if self.modality not in ("auto", "ct", "mr"):
             raise ValueError("modality must be auto, ct or mr")
         if self.device not in ("cpu", "gpu", "mps"):

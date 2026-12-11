@@ -1,0 +1,474 @@
+{
+  "schema_version": 1,
+  "verified_on": "2026-12-06",
+  "description": "ANN-17 public test-data registry. Licences verified on the primary record on verified_on; checksums computed from a real download on downloaded_on. Human-readable view: docs/ct_platform/TEST_DATA_REGISTRY.md. Fetch: scripts/fetch_test_data.py.",
+  "cases": [
+    {
+      "id": "ct-totalseg-s1369-wholebody",
+      "modality": "CT",
+      "body_region": "whole body (head to proximal femora, arms raised)",
+      "description": "TotalSegmentator subject s1369 ('ct whole body' in meta.csv), CT volume only",
+      "dataset": "TotalSegmentator dataset v3.0.0 (Wasserthal et al., University Hospital Basel), DOI 10.5281/zenodo.22688904",
+      "attribution": "Wasserthal J. et al. TotalSegmentator: robust segmentation of 104 anatomic structures in CT images. Radiology: Artificial Intelligence 2023, doi:10.1148/ryai.230024. Dataset DOI 10.5281/zenodo.22688904 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://zenodo.org/api/records/22688904",
+        "verified_on": "2026-12-06",
+        "evidence": "Zenodo record API metadata.license.id = 'cc-by-4.0', access_right 'open'; record v3.0.0 of concept DOI 10.5281/zenodo.6802613."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0: commercial use allowed with attribution. Labels (segmentations/) are in the same archive; fetch them with scripts/ctmesh_fetch_totalseg.py."
+      },
+      "format": "NIfTI (.nii.gz), CT in HU",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://zenodo.org/api/records/22688904/files/Totalsegmentator_dataset_v300.zip/content",
+        "member": "Totalsegmentator_dataset_v300/s1369/ct.nii.gz",
+        "filename": "s1369_ct.nii.gz"
+      },
+      "fetch": "python scripts/fetch_test_data.py ct-totalseg-s1369-wholebody OUT_DIR",
+      "dimensions": [
+        290,
+        290,
+        549
+      ],
+      "spacing_mm": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "files": [
+        {
+          "name": "s1369_ct.nii.gz",
+          "sha256": "89131f7c75073bbed2818dcbc25f838396b68d3c9f0d87731367a4a48f295c3b",
+          "size": 54155905
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "ct-totalseg-s1489-upperlimb",
+      "modality": "CT",
+      "body_region": "upper limb: both hands and wrists",
+      "description": "TotalSegmentator subject s1489 ('ct upper limb both' in meta.csv), CT volume only",
+      "dataset": "TotalSegmentator dataset v3.0.0 (Wasserthal et al., University Hospital Basel), DOI 10.5281/zenodo.22688904",
+      "attribution": "Wasserthal J. et al. TotalSegmentator: robust segmentation of 104 anatomic structures in CT images. Radiology: Artificial Intelligence 2023, doi:10.1148/ryai.230024. Dataset DOI 10.5281/zenodo.22688904 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://zenodo.org/api/records/22688904",
+        "verified_on": "2026-12-06",
+        "evidence": "Zenodo record API metadata.license.id = 'cc-by-4.0', access_right 'open'; record v3.0.0 of concept DOI 10.5281/zenodo.6802613."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0: commercial use allowed with attribution. Labels (segmentations/) are in the same archive; fetch them with scripts/ctmesh_fetch_totalseg.py."
+      },
+      "format": "NIfTI (.nii.gz), CT in HU",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://zenodo.org/api/records/22688904/files/Totalsegmentator_dataset_v300.zip/content",
+        "member": "Totalsegmentator_dataset_v300/s1489/ct.nii.gz",
+        "filename": "s1489_ct.nii.gz"
+      },
+      "fetch": "python scripts/fetch_test_data.py ct-totalseg-s1489-upperlimb OUT_DIR",
+      "dimensions": [
+        204,
+        204,
+        166
+      ],
+      "spacing_mm": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "files": [
+        {
+          "name": "s1489_ct.nii.gz",
+          "sha256": "cdb37453788f5e692f806145be5efabbb7e7b0482af4a9a7ed5faa0a37268918",
+          "size": 6161932
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "ct-totalseg-s1438-lowerlimb",
+      "modality": "CT",
+      "body_region": "lower limb: knee (one side)",
+      "description": "TotalSegmentator subject s1438 ('ct lower limb both' in meta.csv), CT volume only",
+      "dataset": "TotalSegmentator dataset v3.0.0 (Wasserthal et al., University Hospital Basel), DOI 10.5281/zenodo.22688904",
+      "attribution": "Wasserthal J. et al. TotalSegmentator: robust segmentation of 104 anatomic structures in CT images. Radiology: Artificial Intelligence 2023, doi:10.1148/ryai.230024. Dataset DOI 10.5281/zenodo.22688904 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://zenodo.org/api/records/22688904",
+        "verified_on": "2026-12-06",
+        "evidence": "Zenodo record API metadata.license.id = 'cc-by-4.0', access_right 'open'; record v3.0.0 of concept DOI 10.5281/zenodo.6802613."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0: commercial use allowed with attribution. Labels (segmentations/) are in the same archive; fetch them with scripts/ctmesh_fetch_totalseg.py."
+      },
+      "format": "NIfTI (.nii.gz), CT in HU",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://zenodo.org/api/records/22688904/files/Totalsegmentator_dataset_v300.zip/content",
+        "member": "Totalsegmentator_dataset_v300/s1438/ct.nii.gz",
+        "filename": "s1438_ct.nii.gz"
+      },
+      "fetch": "python scripts/fetch_test_data.py ct-totalseg-s1438-lowerlimb OUT_DIR",
+      "dimensions": [
+        104,
+        93,
+        104
+      ],
+      "spacing_mm": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "files": [
+        {
+          "name": "s1438_ct.nii.gz",
+          "sha256": "f7d33df129d84f610f9bdad42bb726d4ab1f26d833b0385595f3295c5b8b82d4",
+          "size": 1253958
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "ct-totalseg-s1359-hip",
+      "modality": "CT",
+      "body_region": "hip joint and proximal femur (one side)",
+      "description": "TotalSegmentator subject s1359 ('ct hip' in meta.csv), CT volume only",
+      "dataset": "TotalSegmentator dataset v3.0.0 (Wasserthal et al., University Hospital Basel), DOI 10.5281/zenodo.22688904",
+      "attribution": "Wasserthal J. et al. TotalSegmentator: robust segmentation of 104 anatomic structures in CT images. Radiology: Artificial Intelligence 2023, doi:10.1148/ryai.230024. Dataset DOI 10.5281/zenodo.22688904 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://zenodo.org/api/records/22688904",
+        "verified_on": "2026-12-06",
+        "evidence": "Zenodo record API metadata.license.id = 'cc-by-4.0', access_right 'open'; record v3.0.0 of concept DOI 10.5281/zenodo.6802613."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0: commercial use allowed with attribution. Labels (segmentations/) are in the same archive; fetch them with scripts/ctmesh_fetch_totalseg.py."
+      },
+      "format": "NIfTI (.nii.gz), CT in HU",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://zenodo.org/api/records/22688904/files/Totalsegmentator_dataset_v300.zip/content",
+        "member": "Totalsegmentator_dataset_v300/s1359/ct.nii.gz",
+        "filename": "s1359_ct.nii.gz"
+      },
+      "fetch": "python scripts/fetch_test_data.py ct-totalseg-s1359-hip OUT_DIR",
+      "dimensions": [
+        140,
+        140,
+        196
+      ],
+      "spacing_mm": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "files": [
+        {
+          "name": "s1359_ct.nii.gz",
+          "sha256": "446134c3359d2cbfd56ebfc5faaa53cedc83899ddf7b2c891d131cc36da5472c",
+          "size": 5129965
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "mr-knee-kneebones3dify-3d",
+      "modality": "MR",
+      "body_region": "knee",
+      "description": "Knee MRI, 3D steady-state T2-weighted ('3D SST2', 0.3 T Esaote O-scan), 286 slices with manual knee-bone ground-truth masks (PNG, one per slice)",
+      "dataset": "KneeBones3Dify-Annotated-Dataset v1.0.0 (Romano et al.), Zenodo DOI 10.5281/zenodo.10534328",
+      "attribution": "Romano D. et al., KneeBones3Dify-Annotated-Dataset v1.0.0, Zenodo, doi:10.5281/zenodo.10534328.",
+      "licence": {
+        "name": "CC-BY-4.0 vs GPL-3.0 (conflict)",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://zenodo.org/api/records/10534328",
+        "verified_on": "2026-12-06",
+        "evidence": "Zenodo record API metadata.license.id = 'cc-by-4.0'. The archive itself (a GitHub release snapshot) contains a LICENSE file with the GNU GPL v3 text. The two terms conflict; both allow research use."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": false,
+        "notes": "Excluded from the product demo until the authors confirm which licence applies to the images (record says CC BY 4.0, archive ships GPL-3.0)."
+      },
+      "format": "DICOM MR series (uncompressed) + PNG masks",
+      "phi_pseudonym_regex": "\\d+\\.\\d+",
+      "source": {
+        "kind": "zip_members",
+        "url": "https://zenodo.org/api/records/10534328/files/diego-romano/KneeBones3Dify-Annotated-Dataset-V1.0.0.zip/content",
+        "prefixes": [
+          "diego-romano-KneeBones3Dify-Annotated-Dataset-01f567d/Data/",
+          "diego-romano-KneeBones3Dify-Annotated-Dataset-01f567d/GT-Masks/"
+        ],
+        "dirname": "kneebones3dify"
+      },
+      "fetch": "python scripts/fetch_test_data.py mr-knee-kneebones3dify-3d OUT_DIR",
+      "dimensions": [
+        512,
+        512,
+        286
+      ],
+      "spacing_mm": [
+        0.3516,
+        0.3516,
+        0.352
+      ],
+      "content_sha256": "09df1c86b84c9b423db2cc2568d68bea33d2c4aa5a2318271c2451332b1ed1b3",
+      "file_count": 572,
+      "size": 303662440,
+      "downloaded_on": "2026-12-06",
+      "phi_notes": "PatientName / PatientID are numeric codes ('NNNNN.NNNN'), PatientBirthDate is the placeholder 19000101, institution and physician fields are empty; StudyDate (2022) is kept. --check on the download on 2026-12-06: 286 DICOM files, 0 findings."
+    },
+    {
+      "id": "mr-head-openneuro-ds000001-sub01-t1w",
+      "modality": "MR",
+      "body_region": "head (brain)",
+      "description": "3D T1-weighted structural MRI (BIDS anat), defaced by OpenNeuro, subject sub-01",
+      "dataset": "OpenNeuro ds000001 'Balloon Analog Risk-taking Task', DOI 10.18112/openneuro.ds000001.v1.0.0",
+      "attribution": "Schonberg T. et al. (2012), OpenNeuro ds000001, doi:10.18112/openneuro.ds000001.v1.0.0 (CC0).",
+      "licence": {
+        "name": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "verified_from": "https://s3.amazonaws.com/openneuro.org/ds000001/dataset_description.json",
+        "verified_on": "2026-12-06",
+        "evidence": "The dataset's own dataset_description.json on the OpenNeuro bucket: \"License\": \"CC0\" (dataset page https://openneuro.org/datasets/ds000001)."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC0: no conditions; attribution given as courtesy. Not orthopaedic anatomy - a generic volumetric MR input test."
+      },
+      "format": "NIfTI (.nii.gz)",
+      "source": {
+        "kind": "http",
+        "url": "https://s3.amazonaws.com/openneuro.org/ds000001/sub-01/anat/sub-01_T1w.nii.gz",
+        "filename": "sub-01_T1w.nii.gz"
+      },
+      "fetch": "python scripts/fetch_test_data.py mr-head-openneuro-ds000001-sub01-t1w OUT_DIR",
+      "dimensions": [
+        160,
+        192,
+        192
+      ],
+      "spacing_mm": [
+        1.0,
+        1.3333,
+        1.3333
+      ],
+      "files": [
+        {
+          "name": "sub-01_T1w.nii.gz",
+          "sha256": "bdb7022ae229c5b8edd16425928c9243c562f84082b9b8e6f97cdba8b9354a98",
+          "size": 5663237
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "mr-leg-tcia-sts010-axial-t1",
+      "modality": "MR",
+      "body_region": "lower legs (both)",
+      "description": "2D multi-slice axial T1 MRI of both legs (soft-tissue sarcoma patient STS_010), 48 slices, GE Genesis Signa; 6 mm slices every 8 mm (2 mm gap)",
+      "dataset": "TCIA Soft-tissue-Sarcoma collection, DOI 10.7937/K9/TCIA.2015.7GO2GSKS",
+      "attribution": "Vallieres M. et al. (2015). Data from: A radiomics model from joint FDG-PET and MRI texture features for the prediction of lung metastases in soft-tissue sarcomas of the extremities. The Cancer Imaging Archive. doi:10.7937/K9/TCIA.2015.7GO2GSKS. Clark K. et al., J Digit Imaging 26(6):1045-1057 (2013).",
+      "licence": {
+        "name": "CC-BY-3.0",
+        "url": "https://creativecommons.org/licenses/by/3.0/",
+        "verified_from": "https://www.cancerimagingarchive.net/collection/soft-tissue-sarcoma/",
+        "verified_on": "2026-12-06",
+        "evidence": "Collection page licence 'CC BY 3.0'; NBIA API getSeries for this series returns LicenseName 'Creative Commons Attribution 3.0 Unported License'. TCIA data usage policy: CC BY collections usable for commercial purposes; no re-identification."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 3.0 + TCIA data usage policy: cite the collection DOI, never attempt re-identification. Pathology present (sarcoma)."
+      },
+      "format": "DICOM MR series (TCIA de-identified)",
+      "phi_pseudonym_regex": "STS_\\d{3}",
+      "source": {
+        "kind": "zip_series",
+        "url": "https://services.cancerimagingarchive.net/nbia-api/services/v1/getImage?SeriesInstanceUID=1.3.6.1.4.1.14519.5.2.1.5168.1900.104193299251798317056218297018",
+        "dirname": "sts010_axial_t1"
+      },
+      "fetch": "python scripts/fetch_test_data.py mr-leg-tcia-sts010-axial-t1 OUT_DIR",
+      "dimensions": [
+        512,
+        512,
+        48
+      ],
+      "spacing_mm": [
+        0.5859,
+        0.5859,
+        8.0
+      ],
+      "slice_thickness_mm": 6.0,
+      "content_sha256": "c8fdad418aed89ea8c664bd37a7d7eca7aac0124a3d885e667ba9940b995c899",
+      "file_count": 48,
+      "size": 25273786,
+      "downloaded_on": "2026-12-06",
+      "phi_notes": "TCIA de-identified per DICOM PS3.15 Basic Application Confidentiality Profile (PatientIdentityRemoved YES; DeidentificationMethodCodeSequence 113100, 113101, 113105, 113107...). PatientName / PatientID are the collection code STS_010; AccessionNumber is a 16-digit replacement value written by TCIA's de-identification (accepted via phi_accept); dates are shifted. --check on the download on 2026-12-06: 48 DICOM files, 0 findings with these exceptions (48 AccessionNumber findings without them).",
+      "phi_accept": {
+        "AccessionNumber": "\\d{16}"
+      }
+    },
+    {
+      "id": "xr-knee-fracatlas-img0000068",
+      "modality": "XR",
+      "body_region": "knee",
+      "description": "Knee AP radiograph, non-fractured, no hardware (FracAtlas 'leg', frontal)",
+      "dataset": "FracAtlas (Abedeen et al. 2023), figshare DOI 10.6084/m9.figshare.22363012.v7",
+      "attribution": "Abedeen I. et al. FracAtlas: A Dataset for Fracture Classification, Localization and Segmentation of Musculoskeletal Radiographs. Scientific Data 10, 521 (2023). Data: figshare DOI 10.6084/m9.figshare.22363012 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://api.figshare.com/v2/articles/22363012/versions/7",
+        "verified_on": "2026-12-06",
+        "evidence": "Record description (figshare record API, version 7; the HTML page https://figshare.com/articles/dataset/The_dataset/22363012 refuses automated clients): 'This dataset is made freely available for any purpose ... The dataset is licensed under a CC-BY 4.0 license.' Note: the record's structured licence field is empty; the licence is stated only in the description."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0 per the record description. Images carry burned-in side markers (R/L, body part) and a small marker icon; no names seen."
+      },
+      "format": "JPEG, 8-bit greyscale, no DICOM header (pixel spacing unknown)",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://ndownloader.figshare.com/files/65518038",
+        "member": "FracAtlas/images/Non_fractured/IMG0000068.jpg",
+        "filename": "IMG0000068.jpg"
+      },
+      "fetch": "python scripts/fetch_test_data.py xr-knee-fracatlas-img0000068 OUT_DIR",
+      "dimensions": [
+        2304,
+        2880
+      ],
+      "spacing_mm": null,
+      "files": [
+        {
+          "name": "IMG0000068.jpg",
+          "sha256": "3e2364701c68dbb1b839957cfa0bdc5a2a09d579a8a73125876c337418cd8f13",
+          "size": 580167
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "xr-hand-fracatlas-img0000035",
+      "modality": "XR",
+      "body_region": "hand / wrist",
+      "description": "Hand and wrist PA radiograph, non-fractured, no hardware (FracAtlas 'hand', frontal)",
+      "dataset": "FracAtlas (Abedeen et al. 2023), figshare DOI 10.6084/m9.figshare.22363012.v7",
+      "attribution": "Abedeen I. et al. FracAtlas: A Dataset for Fracture Classification, Localization and Segmentation of Musculoskeletal Radiographs. Scientific Data 10, 521 (2023). Data: figshare DOI 10.6084/m9.figshare.22363012 (CC BY 4.0).",
+      "licence": {
+        "name": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "verified_from": "https://api.figshare.com/v2/articles/22363012/versions/7",
+        "verified_on": "2026-12-06",
+        "evidence": "Record description (figshare record API, version 7; the HTML page https://figshare.com/articles/dataset/The_dataset/22363012 refuses automated clients): 'This dataset is made freely available for any purpose ... The dataset is licensed under a CC-BY 4.0 license.' Note: the record's structured licence field is empty; the licence is stated only in the description."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC BY 4.0 per the record description. Images carry burned-in side markers (R/L, body part) and a small marker icon; no names seen."
+      },
+      "format": "JPEG, 8-bit greyscale, no DICOM header (pixel spacing unknown)",
+      "source": {
+        "kind": "zip_member",
+        "url": "https://ndownloader.figshare.com/files/65518038",
+        "member": "FracAtlas/images/Non_fractured/IMG0000035.jpg",
+        "filename": "IMG0000035.jpg"
+      },
+      "fetch": "python scripts/fetch_test_data.py xr-hand-fracatlas-img0000035 OUT_DIR",
+      "dimensions": [
+        2304,
+        2880
+      ],
+      "spacing_mm": null,
+      "files": [
+        {
+          "name": "IMG0000035.jpg",
+          "sha256": "39d3e1d4b387fb79ca627afa4c395e20a2d46f899652393585432ff8a355090f",
+          "size": 354499
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    },
+    {
+      "id": "xr-chest-commons-normal-pa",
+      "modality": "XR",
+      "body_region": "chest",
+      "description": "Normal posteroanterior chest radiograph of a 21-year-old woman (Dx/Sin side labels)",
+      "dataset": "Wikimedia Commons, 'Normal posteroanterior (PA) chest radiograph (X-ray).jpg' by Mikael Haggstrom (own work, 2017)",
+      "attribution": "Mikael Haggstrom, 'Normal posteroanterior (PA) chest radiograph (X-ray)', Wikimedia Commons, CC0 1.0.",
+      "licence": {
+        "name": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "verified_from": "https://commons.wikimedia.org/wiki/File:Normal_posteroanterior_(PA)_chest_radiograph_(X-ray).jpg",
+        "verified_on": "2026-12-06",
+        "evidence": "File page: 'This file is made available under the Creative Commons CC0 1.0 Universal Public Domain Dedication.' Commons API extmetadata LicenseShortName 'CC0'; upload SHA-1 3124c4cf4c55eb3d2defa9b909f08f94e941ec43."
+      },
+      "allowed_use": {
+        "research": true,
+        "commercial_demo": true,
+        "notes": "CC0. Uploaded by a physician as own work; the page makes no statement about patient consent."
+      },
+      "format": "JPEG (stored as RGB, greyscale content), no DICOM header (pixel spacing unknown)",
+      "source": {
+        "kind": "http",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Normal_posteroanterior_%28PA%29_chest_radiograph_%28X-ray%29.jpg",
+        "filename": "normal_pa_chest.jpg"
+      },
+      "fetch": "python scripts/fetch_test_data.py xr-chest-commons-normal-pa OUT_DIR",
+      "dimensions": [
+        1929,
+        2207
+      ],
+      "spacing_mm": null,
+      "files": [
+        {
+          "name": "normal_pa_chest.jpg",
+          "sha256": "4cbbcf805291db949e4ff085ca3c7258b2823de21b2857ae684e6c91ff9a38a4",
+          "size": 906335
+        }
+      ],
+      "downloaded_on": "2026-12-06"
+    }
+  ],
+  "pending": [],
+  "synthetic": [
+    {
+      "id": "synthetic-ct-series",
+      "modality": "CT",
+      "generator": "scripts/make_synthetic_dicom.py::write_series",
+      "command": "python scripts/make_synthetic_dicom.py OUT.zip --json",
+      "description": "Axial CT DICOM series phantom (ZIP < 2 MB), exact LPS geometry, dummy identity values, deterministic bytes. Used by tests/test_make_synthetic_dicom.py, the Playwright upload spec and the PHI-check tests."
+    },
+    {
+      "id": "synthetic-xray-dicom",
+      "modality": "XR",
+      "generator": "tests/test_ctapp_xray.py::write_xray_dicom",
+      "description": "Single-frame DX/CR/MG DICOM phantom (64 x 48, bone bar on soft tissue), MONOCHROME1/2, optional window; phi=True injects distinctive fake PHI. Used by tests/test_ctapp_xray.py."
+    },
+    {
+      "id": "synthetic-xray-phantom",
+      "modality": "XR",
+      "generator": "tests/test_ctapp_xray.py::phantom",
+      "description": "The X-ray phantom pixel array, also written as PNG/JPEG bitmaps by the bitmap-intake tests in tests/test_ctapp_xray.py."
+    }
+  ]
+}

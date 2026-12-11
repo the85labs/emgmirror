@@ -39,3 +39,11 @@ export async function noHorizontalScroll(page: Page) {
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(over).toBeLessThanOrEqual(0)
 }
+
+/** ANN-77: tick both notice boxes (consent, 18+) and continue; the file picker appears only after this. */
+export async function acceptNotice(page: Page): Promise<void> {
+  await page.getByRole('checkbox', { name: /I have read this notice/ }).check()
+  await page.getByRole('checkbox', { name: /I am 18 or older/ }).check()
+  await page.getByRole('button', { name: 'Continue to upload' }).click()
+  await expect(page.getByText('Drop the scan here')).toBeVisible()
+}

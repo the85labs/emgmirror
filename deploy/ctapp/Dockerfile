@@ -36,5 +36,11 @@ RUN mkdir -p /opt/totalseg && echo '{"send_usage_stats": false, "prediction_coun
     && totalseg_download_weights -t total_fast
 COPY src/emgmirror ./src/emgmirror
 COPY --from=web /web/dist ./web
+# which build this is, served by GET /api/version (ANN-68); set by .github/workflows/release.yml.
+# Declared last so a new commit does not invalidate the cached dependency and model-weight layers.
+ARG APP_SHA=unknown
+ARG APP_BUILD_TIME=unknown
+ENV APP_SHA=${APP_SHA} APP_BUILD_TIME=${APP_BUILD_TIME}
+LABEL org.opencontainers.image.revision=${APP_SHA} org.opencontainers.image.created=${APP_BUILD_TIME}
 EXPOSE 8080
 CMD ["python", "-m", "emgmirror.ctapp.server"]

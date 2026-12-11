@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
+import { rememberUploadName } from '../lib/jobs'
+import { emit } from '../lib/events'
+import ConsentGate, { type ConsentRecord } from './ConsentGate'
+import RedactStep from './RedactStep'
+import { xrayUploadRefusal } from '../xray/uploadChecks'
 
 type Phase =
   | { kind: 'idle' }
   | { kind: 'packing'; files: number }
   | { kind: 'uploading'; pct: number }
   | { kind: 'choosing'; job: string; listing: SeriesListing; choice: string; starting: boolean }
+  | { kind: 'xray'; file: File }
   | { kind: 'processing'; job: string; step: string; since: number }
   | { kind: 'failed'; message: string }
 
@@ -25,8 +31,15 @@ const PART = 16 * 1024 * 1024 // the host accepts at most 32 MB per request
 const VOLUME_FILE = /\.(nii|nii\.gz|nrrd|nhdr|mha|mhd|hdr|img)$/i
 export type UploadModality = 'CT' | 'MR'
 export function needsModality(files: File[]): boolean {
-  return files.some((f) => VOLUME_FILE.test(f.name)) && !files.some((f) => /\.(dcm|zip)$/i.test(f.name))
+  return files.some((f) => VOLUME_FILE.test(f.name)) && !files.some((f) => /\.(dcm|zip|png|jpe?g)$/i.test(f.name))
 }
+
+/** A single X-ray (ANN-65): one DICOM file, PNG or JPEG chosen on its own (not a folder). */
+const XRAY_FILE = /\.(dcm|png|jpe?g)$/i
+export function isXrayUpload(files: File[], fromFolder: boolean): boolean {
+  return !fromFolder && files.length === 1 && XRAY_FILE.test(files[0].name)
+}
+export const XRAY_WARNING = 'X-rays can show names or hospital details inside the image.'
 
 async function api(method: string, url: string, body?: Blob): Promise<any> {
   let last: unknown
@@ -116,10 +129,12 @@ async function startJob(job: string, series?: string): Promise<void> {
 }
 
 /** Upload in 16 MB parts. Returns the job id; processing starts with `startJob`. */
-async function upload(blob: Blob, name: string, onPct: (p: number) => void, modality?: UploadModality): Promise<string> {
-  const q = new URLSearchParams({ name })
+async function upload(blob: Blob, name: string, onPct: (p: number) => void, consent: ConsentRecord, modality?: UploadModality): Promise<string> {
+  // ANN-77: the notice version and time the user agreed travel with every job; the server refuses a job without them
+  const q = new URLSearchParams({ name, consent_at: consent.consent_at, notice_version: consent.notice_version })
   if (modality) q.set('modality', modality)
   const { job } = await api('POST', `/api/jobs?${q}`)
+  emit('upload_started', { job_id: job })
   const parts = Math.max(1, Math.ceil(blob.size / PART))
   for (let n = 0; n < parts; n++) {
     try {
@@ -149,12 +164,12 @@ async function packFolder(files: File[]): Promise<Blob> {
 export default function UploadHome() {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [drag, setDrag] = useState(false)
-  const [agreed, setAgreed] = useState(false)
+  // ANN-77: null until the notice is agreed to; the file picker is not rendered before that
+  const [consent, setConsent] = useState<ConsentRecord | null>(null)
   const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
-
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
@@ -184,8 +199,16 @@ export default function UploadHome() {
     }
   }, [phase])
 
-  async function start(files: File[], fromFolder: boolean) {
-    if (!files.length) return
+  /** `redacted`: an X-ray covered in the browser (ANN-78); only these bytes are uploaded, never the chosen file. */
+  async function start(files: File[], fromFolder: boolean, redacted?: { blob: Blob; name: string }) {
+    if (!files.length || !consent) return
+    const refused = xrayUploadRefusal(files, fromFolder) // ANN-67: HEIC photos, several photos at once
+    if (refused) return setPhase({ kind: 'failed', message: refused })
+    // an X-ray: the user covers printed details first (RedactStep); the upload starts with the covered image
+    if (isXrayUpload(files, fromFolder) && !redacted) {
+      setPhase({ kind: 'xray', file: files[0] })
+      return
+    }
     try {
       let blob: Blob
       let name: string
@@ -193,7 +216,11 @@ export default function UploadHome() {
       if (files.length === 1 && /\.(nhdr|mhd|hdr|img|raw|zraw)$/i.test(one.name)) {
         throw new Error('This format uses paired files. Select the header and its data file together, or choose the folder containing the complete scan.')
       }
-      if (!fromFolder && files.length === 1 && /\.(zip|nii|nii\.gz|nrrd|mha)$/i.test(one.name)) {
+      if (redacted) {
+        // an X-ray's file name often holds the patient's name: the server only needs the type
+        blob = redacted.blob
+        name = redacted.name
+      } else if (!fromFolder && files.length === 1 && /\.(zip|nii|nii\.gz|nrrd|mha)$/i.test(one.name)) {
         blob = one
         name = one.name
       } else {
@@ -202,7 +229,9 @@ export default function UploadHome() {
         name = 'scan.zip'
       }
       setPhase({ kind: 'uploading', pct: 0 })
-      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
+      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), consent, needsModality(files) ? modality : undefined)
+      // kept in this tab only, so the delete dialog can name the upload; never sent to the server
+      rememberUploadName(job, fromFolder || files.length > 1 ? `${files.length} files` : one.name)
       // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
       const listing = /\.zip$/i.test(name) ? await loadSeries(job) : null
       if (listing?.selectable) {
@@ -235,7 +264,7 @@ export default function UploadHome() {
     setPhase({ kind: 'idle' })
   }
 
-  const busy = phase.kind === 'packing' || phase.kind === 'uploading' || phase.kind === 'processing' || phase.kind === 'choosing'
+  const busy = phase.kind === 'packing' || phase.kind === 'uploading' || phase.kind === 'processing' || phase.kind === 'choosing' || phase.kind === 'xray'
   const elapsed = phase.kind === 'processing' ? Math.floor((Date.now() - phase.since) / 1000) : 0
 
   return (
@@ -248,10 +277,11 @@ export default function UploadHome() {
         <h1>Upload a CT scan. Get a 3D model.</h1>
         <p className="home-lede">Bones, organs, vessels and muscles are found automatically and shown in 3D, next to the original CT slices.</p>
 
-        {!busy && (
+        {!busy && !consent && <ConsentGate onAccept={setConsent} />}
+        {!busy && consent && (
           <>
             <div
-              className={`drop ${drag ? 'over' : ''} ${agreed ? '' : 'locked'}`}
+              className={`drop ${drag ? 'over' : ''}`}
               onDragOver={(e) => {
                 e.preventDefault()
                 setDrag(true)
@@ -260,16 +290,16 @@ export default function UploadHome() {
               onDrop={(e) => {
                 e.preventDefault()
                 setDrag(false)
-                if (agreed) void start(Array.from(e.dataTransfer.files), false)
+                void start(Array.from(e.dataTransfer.files), false)
               }}
             >
               <p className="drop-title">Drop the scan here</p>
-              <p className="drop-sub">DICOM folder or ZIP, NIfTI, NRRD, MetaImage, or a volume with paired files</p>
+              <p className="drop-sub">DICOM folder or ZIP, NIfTI, NRRD, MetaImage, or a volume with paired files. Or a single X-ray: DICOM, PNG or JPEG.</p>
               <div className="drop-actions">
-                <button className="primary" disabled={!agreed} onClick={() => folderRef.current?.click()}>
+                <button className="primary" onClick={() => folderRef.current?.click()}>
                   Choose scan folder
                 </button>
-                <button disabled={!agreed} onClick={() => fileRef.current?.click()}>
+                <button onClick={() => fileRef.current?.click()}>
                   Choose a file
                 </button>
               </div>
@@ -282,7 +312,7 @@ export default function UploadHome() {
                 multiple
                 onChange={(e) => void start(Array.from(e.target.files ?? []), true)}
               />
-              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
+              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw,.dcm,.png,.jpg,.jpeg" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
             </div>
             <fieldset className="upload-modality">
               <legend>NIfTI, NRRD or MetaImage scan type:</legend>
@@ -296,12 +326,6 @@ export default function UploadHome() {
               </label>
               <span className="home-try">DICOM scans are detected automatically. MRI is shown as images only, without a 3D model.</span>
             </fieldset>
-            <label className="consent">
-              <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
-              <span>
-                I understand this is a research tool, not a medical device. Uploaded source files and derived processing data are stored on the processing server. Jobs are eligible for cleanup after the configured retention period (default 24 hours); cleanup runs when a later upload creates a job. Original DICOM files may contain identifying information.
-              </span>
-            </label>
 
             <p className="home-try">
               <a className="sample-link" href="/?result=demo/whole-skeleton/">
@@ -313,6 +337,16 @@ export default function UploadHome() {
           </>
         )}
 
+        {phase.kind === 'xray' && (
+          <div className="progress-card xray-confirm" data-testid="xray-confirm">
+            <p className="pc-title">X-ray: {phase.file.name}</p>
+            <p className="xray-warning" role="note" data-testid="xray-warning">
+              {XRAY_WARNING}
+            </p>
+            <p className="pc-note">The X-ray is shown as a 2D image. No 3D model is built from it.</p>
+            <RedactStep file={phase.file} onUpload={(blob, name) => void start([phase.file], false, { blob, name })} onCancel={() => setPhase({ kind: 'idle' })} />
+          </div>
+        )}
         {phase.kind === 'packing' && <Progress title={`Preparing ${phase.files} files`} />}
         {phase.kind === 'uploading' && <Progress title="Uploading" pct={phase.pct} />}
         {phase.kind === 'choosing' && (

@@ -3,6 +3,7 @@ import NiiVue from '@niivue/niivue/webgl2'
 import { VOLUME_PRESETS, type VolumePresetName } from '../lib/windows'
 import type { ViewPreset } from '../model/ModelView'
 import { lpsToRas, type Vec3 } from '../lib/coords'
+import { fitScale } from './framing'
 
 // Direct volume rendering of the scan itself (no segmentation): NiiVue's 3D render tile.
 
@@ -22,6 +23,28 @@ const CAMERA: Record<ViewPreset, { azimuth: number; elevation: number }> = {
 const COLORMAPS = {
   ctv_bone: { R: [0, 160, 236, 255], G: [0, 145, 226, 252], B: [0, 120, 205, 244], A: [0, 70, 170, 235], I: [0, 20, 110, 255] },
   ctv_soft: { R: [0, 196, 226, 255], G: [0, 128, 172, 245], B: [0, 108, 150, 235], A: [0, 6, 28, 120], I: [0, 50, 150, 255] },
+  // metal / hardware: cool light grey, opaque soon after the 2000 HU start so thin screws and wires stay visible
+  ctv_metal: { R: [0, 170, 220, 250], G: [0, 178, 228, 252], B: [0, 190, 236, 255], A: [0, 120, 215, 250], I: [0, 12, 90, 255] },
+}
+
+type FrameNv = NiiVue & {
+  model: { extentsMin: ArrayLike<number>; extentsMax: ArrayLike<number>; furthestFromPivot: number }
+  getScreenTiles?: () => readonly { axCorSag: number; leftTopWidthHeight?: number[] }[]
+  mmToRenderCanvas?: (mm: [number, number, number]) => [number, number] | null
+}
+
+/** The render tile in canvas backing-store pixels (the whole canvas before the first draw). */
+function renderTile(nv: FrameNv, canvas: HTMLCanvasElement): [number, number, number, number] {
+  const t = nv.getScreenTiles?.().find((x) => x.axCorSag === RENDER && x.leftTopWidthHeight)?.leftTopWidthHeight
+  if (t && t[2] > 0 && t[3] > 0) return [t[0], t[1], t[2], t[3]]
+  return [0, 0, canvas.width || canvas.clientWidth, canvas.height || canvas.clientHeight]
+}
+
+/** Zoom that fits the whole volume in the render tile, for every view direction (see framing.ts). */
+function fitFor(nv: FrameNv, canvas: HTMLCanvasElement): number {
+  const [, , width, height] = renderTile(nv, canvas)
+  const m = nv.model
+  return fitScale({ extentsMin: m.extentsMin, extentsMax: m.extentsMax, furthestFromPivot: m.furthestFromPivot, width, height })
 }
 
 export interface VolumeClip {
@@ -57,6 +80,8 @@ export default function VolumeView(p: VolumeViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const nvRef = useRef<NiiVue | null>(null)
   const [ready, setReady] = useState(false)
+  /** the zoom last applied by the fit; the view is re-fitted on resize only while the zoom is still this value */
+  const fitRef = useRef(1)
 
   useEffect(() => {
     let cancelled = false
@@ -91,6 +116,7 @@ export default function VolumeView(p: VolumeViewProps) {
         const cam = CAMERA[p.view.name]
         nv.azimuth = cam.azimuth
         nv.elevation = cam.elevation
+        applyFit(nv)
         setReady(true)
         p.onStatus({ loading: false, ms: performance.now() - t0 })
       } catch (err) {
@@ -104,6 +130,61 @@ export default function VolumeView(p: VolumeViewProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.url, p.ct])
+
+  /** Default framing: the whole volume on screen, centred. */
+  function applyFit(nv: NiiVue) {
+    const c = canvas.current
+    if (!c) return
+    const s = fitFor(nv as FrameNv, c)
+    fitRef.current = s
+    nv.scaleMultiplier = s
+    nv.renderPan = [0, 0] as never
+  }
+
+  // the tile size is final only after layout and the first draw, and changes with the window: refit while the
+  // user has not zoomed (NiiVue's own wheel/pinch zoom changes scaleMultiplier too)
+  useEffect(() => {
+    const nv = nvRef.current
+    const c = canvas.current
+    if (!nv || !ready || !c) return
+    let raf = 0
+    const refit = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        if (nvRef.current !== nv) return
+        if (Math.abs(nv.scaleMultiplier - fitRef.current) < 1e-6) applyFit(nv)
+      })
+    }
+    refit()
+    const ro = new ResizeObserver(refit)
+    ro.observe(c)
+    // read-only test hook (ANN-26): the current zoom, the fitted zoom and where the volume's bounding-box corners
+    // land in the render tile (canvas backing-store pixels)
+    ;(window as unknown as { __ctvVolumeFrame?: unknown }).__ctvVolumeFrame = () => {
+      const f = nv as FrameNv
+      const [l, t, w, h] = renderTile(f, c)
+      const lo = f.model.extentsMin, hi = f.model.extentsMax
+      const corners: ([number, number] | null)[] = []
+      for (let i = 0; i < 8; i++) corners.push(f.mmToRenderCanvas?.([i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]]) ?? null)
+      return {
+        scale: nv.scaleMultiplier,
+        fit: fitRef.current,
+        tile: [l, t, w, h],
+        extentsMm: [Array.from(lo), Array.from(hi)],
+        corners,
+        azimuth: nv.azimuth,
+        elevation: nv.elevation,
+        calMin: (nv.volumes[0] as unknown as { calMin: number }).calMin,
+        calMax: (nv.volumes[0] as unknown as { calMax: number }).calMax,
+        colormap: (nv.volumes[0] as unknown as { colormap: string }).colormap,
+      }
+    }
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      ;(window as unknown as { __ctvVolumeFrame?: unknown }).__ctvVolumeFrame = undefined
+    }
+  }, [ready])
 
   useEffect(() => {
     const nv = nvRef.current
@@ -135,12 +216,8 @@ export default function VolumeView(p: VolumeViewProps) {
   useEffect(() => {
     const nv = nvRef.current
     if (!nv || !ready || p.zoomSeq.seq === 0) return
-    if (p.zoomSeq.factor === 0) {
-      nv.scaleMultiplier = 1
-      nv.renderPan = [0, 0] as never
-    } else {
-      nv.scaleMultiplier = Math.min(8, Math.max(0.5, nv.scaleMultiplier * p.zoomSeq.factor))
-    }
+    if (p.zoomSeq.factor === 0) applyFit(nv)
+    else nv.scaleMultiplier = Math.min(8 * fitRef.current, Math.max(0.5 * fitRef.current, nv.scaleMultiplier * p.zoomSeq.factor))
   }, [p.zoomSeq, ready])
 
   const mk = p.markerLps

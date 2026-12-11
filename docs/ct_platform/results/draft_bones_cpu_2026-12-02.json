@@ -1,0 +1,37 @@
+{
+  "story": "ANN-73 CPU draft bones",
+  "date": "2026-12-02",
+  "subject": "s1152",
+  "dataset": "TotalSegmentator dataset v3.0.0 (Zenodo 6802613)",
+  "license": "CC BY 4.0",
+  "input": {"file": "ct.nii.gz", "dimensions_xyz": [333, 333, 548], "spacing_mm_xyz": [1.5, 1.5, 1.5]},
+  "machine": {"device": "cpu", "cpus": 4, "memory_gb": 15, "platform": "Linux x86_64", "python": "3.13", "torch": "2.14.1+cpu", "totalsegmentator": "2.18.0"},
+  "method": "Real code path in-process: server._to_nifti -> server._write_preview -> server._run_draft (ctseg run --profile standard --fast --tasks '' --no-moose --device cpu, bone labels only, resample to 3 mm, ctmesh). Times are wall seconds from the start of intake. One run each; no repeats.",
+  "runs": [
+    {
+      "variant": "draft as committed (bone labels only meshed)",
+      "weights": "warm (Dataset297 total 3 mm and Task 300 body fast already downloaded)",
+      "intake_s": 3.6,
+      "preview_ready_s": 5.9,
+      "draft_segment_s": 103.4,
+      "draft_mesh_s": 16.4,
+      "draft_ready_s": 125.7,
+      "structures_segmented": 116,
+      "structures_meshed": 62,
+      "draft_combined_web_mb": 1.61
+    },
+    {
+      "variant": "earlier iteration: all draft labels meshed (organs, vessels, muscles too); not committed",
+      "weights": "Task 300 body fast downloaded during this run (124 MB, about 5 s)",
+      "intake_s": 3.9,
+      "preview_ready_s": 6.4,
+      "draft_segment_s": 175.3,
+      "draft_mesh_s": 293.1,
+      "draft_ready_s": 474.7,
+      "structures_meshed": 116,
+      "draft_combined_web_mb": 8.22,
+      "note": "ran while Playwright suites were also using the CPU and included the body-fast weight download, so its segmentation time is not comparable with the run above"
+    }
+  ],
+  "not_measured": "The full skeletal pass that follows the draft was not run here (more than 30 min on CPU per the story evidence). End-to-end job time therefore grows by about the draft time (about 2 min on this subject)."
+}

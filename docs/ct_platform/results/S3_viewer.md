@@ -88,7 +88,7 @@ On a phone the old viewer opens on a long structure list; the 3D view is several
 ## 5. Copy and accessibility
 
 **Copywriting decisions** (all text is in `src/ui/copy.ts`):
-- The research-use notice is in three places: a badge next to the product name, the footer on every view ("Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from a CT scan and can contain errors. Measurements are approximate."), and the page description.
+- The research-use notice is in three places: a badge next to the product name, the footer on every view ("Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from a CT scan and can contain errors. Measurements are approximate."), and the page description. The footer wording follows the manifest's mesh source (ANN-26): results from our pipeline (`source.kind: "pipeline"`, or a `generator: "emgmirror.ctmesh ..."` / upload `stage: "complete"` manifest) say the shapes are generated automatically; reference data (`source.kind: "reference"`, as in the Visible Human demo, or a manifest naming a source `dataset`) says the shapes come from a public reference dataset; anything else gets neutral wording.
 - No diagnostic words: structures are "shapes", volumes are "approximate"; QC badges describe the model ("Cut by scan edge", "Surface has gaps", "Shape deviates up to 2.7 mm"), never the patient.
 - "Cut by scan edge" explains itself: "Part of this structure lies outside the scan, so the flat end is the scan edge, not anatomy."
 - No claim about where data is processed: the page never says the scan stays on the device (a test checks this).

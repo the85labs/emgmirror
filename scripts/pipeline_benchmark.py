@@ -208,6 +208,8 @@ def run_subject(data_dir: Path, subject: str, device: str, profile: str,
             "CTAPP_DEVICE": device,
             "CTAPP_SEGMENTATION_PROFILE": profile,
             "CTAPP_ENABLE_MOOSE": "1",
+            # measure the full-quality pass only; the ANN-73 CPU draft would add to the segmentation/meshing stages
+            "CTAPP_DRAFT": "0",
             "CTAPP_BENCHMARK_EVENTS": str(events),
         })
         for key in tuple(env):

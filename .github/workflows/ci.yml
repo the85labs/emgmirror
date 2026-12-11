@@ -32,12 +32,25 @@ jobs:
           python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py
           tests/test_ct_validate.py tests/test_ctapp_modality.py
           tests/test_ctapp_preview.py tests/test_ctapp_intake_large.py
-          tests/test_ctapp_series.py -q
+          tests/test_ctapp_series.py tests/test_make_synthetic_dicom.py
+          tests/test_ctapp_xray_regions.py tests/test_ctapp_xray.py
+          tests/test_ctapp_xray_edge.py tests/test_ctapp_draft.py
+          tests/test_ctapp_failures.py tests/test_ctapp_hu_check.py
+          tests/test_pipeline_benchmark.py tests/test_test_data_registry.py
+          tests/test_ctapp_version.py tests/test_ctapp_access.py
+          tests/test_ctapp_delete.py tests/test_ctapp_consent.py
+          tests/test_ui_copy_lint.py tests/test_notice_copy_lint.py
+          tests/test_lint_xray_copy.py -q
+
+      # ANN-67 D5: X-ray-mode copy must not use diagnostic or measurement words (rules in the script)
+      - name: X-ray copy lint
+        run: python scripts/lint_xray_copy.py
 
   viewer:
     name: viewer
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web/ct-viewer
@@ -50,14 +63,49 @@ jobs:
           cache: npm
           cache-dependency-path: web/ct-viewer/package-lock.json
 
+      # tests/e2e_upload.spec.ts (ANN-74) starts the real upload server: it needs the package's runtime
+      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install upload server dependencies
+        working-directory: .
+        run: python -m pip install -e ".[dev]"
+
       - name: Install dependencies
         run: npm ci
 
       - name: Build viewer
         run: npm run build
 
+      # ANN-77 N8: the analytics event allowlist
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
       - name: Run Playwright tests
+        env:
+          CTAPP_PYTHON: python
         run: npx playwright test --trace off
+
+      # ANN-67: every E-state, the B3 region x side gallery and the B5 guardrail screenshots, for the PR
+      - name: Upload the X-ray screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ann-67-xray-screenshots
+          path: web/ct-viewer/test-results/ann-67/
+          if-no-files-found: ignore
+
+      - name: Upload the end-to-end upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-upload-screenshot
+          path: web/ct-viewer/test-results/ANN-74_e2e_upload_crosshair.png
+          if-no-files-found: ignore

@@ -3,20 +3,41 @@
 // or surgical-planning claims; no claims about where data is processed.
 import type { WindowState } from '../lib/windows'
 import type { Approval } from '../review/review'
+import type { MeshSourceKind } from '../lib/manifest'
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const fmt1 = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })
+
+const COPY_NOTICE = {
+  pipeline:
+    'Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from a CT scan and can contain errors. Measurements are approximate.',
+  pipelineInvestigational:
+    'The 3D shapes are generated automatically from a CT scan and can contain errors. Use them only with the CT images. Measurements are approximate.',
+}
 
 export const COPY = {
   product: 'CT 3D Viewer',
   ruoShort: 'Research use only',
   ruoLong: 'For research and education only. Not for diagnosis, treatment or surgical planning.',
-  notice:
-    'Not for diagnosis, treatment or surgical planning. The 3D shapes are generated automatically from a CT scan and can contain errors. Measurements are approximate.',
-  noticeInvestigational:
-    'The 3D shapes are generated automatically from a CT scan and can contain errors. Use them only with the CT images. Measurements are approximate.',
+  notice: COPY_NOTICE.pipeline,
+  noticeInvestigational: COPY_NOTICE.pipelineInvestigational,
+  /** Footer notice by where the 3D shapes come from (ANN-26): our processing, a reference dataset, or not stated. */
+  noticeFor: (kind: MeshSourceKind) =>
+    kind === 'pipeline'
+      ? COPY_NOTICE.pipeline
+      : kind === 'reference'
+        ? 'Not for diagnosis, treatment or surgical planning. The 3D shapes come from a public reference dataset, not from automatic processing in this app, and can contain errors. Measurements are approximate.'
+        : 'Not for diagnosis, treatment or surgical planning. The 3D shapes can contain errors. Measurements are approximate.',
+  noticeInvestigationalFor: (kind: MeshSourceKind) =>
+    kind === 'pipeline'
+      ? COPY_NOTICE.pipelineInvestigational
+      : kind === 'reference'
+        ? 'The 3D shapes come from a public reference dataset, not from automatic processing in this app, and can contain errors. Use them only with the CT images. Measurements are approximate.'
+        : 'The 3D shapes can contain errors. Use them only with the CT images. Measurements are approximate.',
   sourceLine: (dataset: string, subject: string) => `Sample data: ${dataset}${subject ? `, case ${subject}` : ''}.`,
   loadedIn: (ms: number, tris: number) => `Model ready in ${(ms / 1000).toFixed(1)} s · ${Math.round(tris / 1000)}k triangles.`,
+  versionTag: (shortSha: string) => `Version ${shortSha}`,
+  versionTitle: (sha: string, built: string) => `Commit ${sha}${built && built !== 'unknown' ? `, built ${built}` : ''}`,
   skip: 'Skip to the viewer',
   viewsLabel: 'Views',
   tabModel: '3D model',
@@ -111,6 +132,7 @@ export const COPY = {
   volumeSourceSample: 'Rendered directly from the scan',
   volumeSourceNote: 'Brightness shows tissue density only. Nothing has been identified or labelled in this view.',
   volumeShow: 'Show',
+  volumeMetalNote: 'Metal / hardware shows only very dense material, such as metal implants. It stays empty when the scan has none.',
   volumeCanvasLabel:
     '3D rendering of the scan volume. Drag to rotate, scroll to zoom. Use the View from buttons for standard views.',
   volumeHint: 'Drag to rotate, scroll to zoom.',
@@ -138,6 +160,10 @@ export const COPY = {
   partialTitle: (skeletal: boolean) => (skeletal ? 'Some bones were not modelled:' : 'Some structures were not modelled:'),
   partialMore: (n: number) => `and ${n} more`,
   modelArrived: '3D bone model ready. Open the 3D model tab to see it.',
+  // CPU draft (ANN-73): a coarse model shown while the full-quality one is built; no measurements on it
+  draftLabel: 'Draft bones (3 mm, coarse): full-quality model still processing.',
+  draftArrived: 'Draft bone model ready. Open the 3D model tab to see it.',
+  modelReplacedDraft: 'Full-quality 3D bone model ready. It has replaced the draft.',
   modelPendingSidebar: 'Structures appear here when the 3D model is ready.',
 
   // volume-only results (MR and other non-CT scans): no segmentation, no 3D model, no HU
@@ -253,4 +279,123 @@ export const COPY = {
   dlPer: 'Single structures',
   dlName: 'Structure',
   dlFiles: 'Files',
+  // delete an upload (ANN-30)
+  deleteButton: 'Delete upload',
+  deleteTitle: 'Delete this upload?',
+  /** names the upload: its file name when this browser remembers it, else its kind and upload time */
+  deleteUploadName: (fileName: string | null, kind: string | null, createdIso: string | null) =>
+    fileName
+      ? `“${fileName}”${kind ? ` (${kind})` : ''}`
+      : `Your ${kind ?? 'upload'}${createdIso ? ` uploaded ${when(createdIso)}` : ''}`,
+  deleteBody: 'The original file, the images and any 3D model made from it are removed from the server. This cannot be undone.',
+  deleteConfirm: 'Delete permanently',
+  deleteCancel: 'Cancel',
+  deleteBusy: 'Deleting…',
+  deletedTitle: 'Upload deleted',
+  deletedAt: (iso: string) => `Deleted on ${when(iso)}. It can no longer be opened from this or any other link.`,
+  deletedNext: 'Upload another scan',
+  kindLabel: (kind: string | null | undefined) =>
+    !kind ? null : kind.toLowerCase() === 'xray' ? 'X-ray' : kind.toUpperCase() === 'MR' ? 'MRI scan' : kind.toUpperCase() === 'CT' ? 'CT scan' : null,
+  // The retention statement (ANN-30 AC 12) is worded by the ANN-77 notice (upload/noticeCopy.ts) from GET /api/config.
+}
+
+/** X-ray on the reference skeleton (ANN-67). The E-state strings must match the server's messages word for word; the
+ * badge (D1) and sub-line (D2) are the only strings allowed to say "your bones". Model attribution (and the word
+ * "female") belongs in the About panel only. */
+export const XRAY_COPY = {
+  // A. confirm form
+  confirmTitle: 'Check your X-ray',
+  confirmIntro: 'Tell us which part of the body this X-ray shows. The 3D view opens after you press Confirm.',
+  thumbAlt: 'Your X-ray (small preview)',
+  bodyArea: 'Body area',
+  view: 'View',
+  side: 'Side',
+  choose: 'Choose…',
+  required: 'required',
+  fromFile: 'from the file',
+  suggestion: (what: string) => `The file description mentions: ${what}. This is only a hint, so please choose yourself.`,
+  views: { AP: 'AP', PA: 'PA', LAT: 'Lateral', OBL: 'Oblique', OTHER: 'Other' } as Record<string, string>,
+  sides: { L: 'Left', R: 'Right', B: 'Both' } as Record<string, string>,
+  confirm: 'Confirm',
+  confirming: 'Saving…',
+  confirmLocked: 'The 3D view stays locked until you press Confirm.',
+  confirmFailed: 'Your choice could not be saved. Please try again.',
+  viewImageOnly: 'View the image',
+  vocabLoading: 'Loading the list of body areas…',
+  vocabFailed: 'The list of body areas could not be loaded. Please try again.',
+  retry: 'Try again',
+  // B. reference skeleton
+  regionChange: 'Change body area or side',
+  apply: 'Apply',
+  loadingSkeleton: 'Loading the reference skeleton…',
+  skeletonFailed: 'The reference skeleton could not be loaded. You can still view your X-ray side by side.',
+  // C. image plane and toggles
+  modes: { body: 'On body', side: 'Side by side', xray: 'X-ray only' } as Record<string, string>,
+  modeLabel: 'Display',
+  showSkeleton: 'Show skeleton',
+  opacity: 'X-ray opacity',
+  brightness: 'Brightness',
+  contrast: 'Contrast',
+  displayOnly: 'Brightness and contrast change the display only. Your image file is not changed.',
+  resetDisplay: 'Reset',
+  zoom: 'Zoom',
+  orientationNotVerified: 'Orientation not verified',
+  flip: 'Flip',
+  photoOrientation: 'Orientation not checked. If left and right look swapped, tap Flip.',
+  flipImage: 'Flip image',
+  imageAlt: 'Your X-ray (original image)',
+  // D. labels
+  badge: 'Reference anatomy, not your bones.',
+  subline:
+    'This is a standard skeleton from a public dataset. It shows where your X-ray was taken. It does not show your bones, their shape, size or any injury.',
+  planeLabel: 'Your X-ray (original image).',
+  adultNote: "The reference skeleton is an adult. Children's bones look different on X-rays.",
+  elbowNote: "The reference model's elbow joint is incomplete. The highlighted area is approximate.",
+  about: 'About this view',
+  aboutClose: 'Close',
+  aboutTitle: 'About the reference skeleton',
+  aboutModel: [
+    'Reference skeleton: BoneHub, Visible Human Full-Skeleton 3D Bone Models (female subject, Visible Human), dataset DOI 10.57967/hf/10464, licensed CC BY 4.0.',
+    'Source CT paper: DOI 10.1038/s41597-022-01905-2.',
+    'Courtesy of the U.S. National Library of Medicine (NLM), Visible Human Project.',
+    'The source surfaces were converted and decimated for the web. They were not repaired or fitted to anyone.',
+  ],
+  aboutSourceFile: 'Source record (SOURCE.txt):',
+  chosenByYou: 'Region chosen by: you',
+  chosenFromFile: 'Region chosen by: from the file, confirmed by you',
+  historyTitle: 'Changes',
+  uploadAnother: 'Upload another X-ray',
+  // E. failure and edge states (server messages; keep identical to the server copy)
+  e1UnknownRegion: "We couldn't tell which part of the body this X-ray shows. Please choose it.",
+  e2OutOfMvp: "We can't place this type of X-ray on the 3D body yet. You can still view the image.",
+  e3SideMissing: 'Which side is this X-ray of?',
+  e4SideConflict: (file: string, chosen: string) => `The file says ${file}, but you chose ${chosen}. Which is correct?`,
+  e5Volume: 'This looks like a CT or MRI scan, not an X-ray.',
+  e6Multiframe: 'This file has several frames; showing the first.',
+  e7ForProcessing: 'This is a raw detector image and may look washed out.',
+  e8Undecodable: "We couldn't read the image in this file.",
+  e9PhonePhoto: 'Photos of X-ray films can be distorted.',
+  e10BurnedIn: 'This image may have names or details printed on it.',
+  e11MultiUpload: 'One X-ray at a time for now. Upload the next one after this.',
+  heic: "iPhone photos (HEIC) aren't supported yet. Please share the photo as JPEG or PNG and upload it again.",
+  noImage: "We couldn't find an X-ray image in this file.",
+}
+
+/** Server refusals of an X-ray upload (intake.py XRAY_* messages, word for word): the failed-job page shows them
+ * without the CT "Upload a different series" wording. tests/xray_e2e.spec.ts checks them against the real server. */
+export const XRAY_REFUSALS = new Set<string>([
+  XRAY_COPY.e5Volume,
+  XRAY_COPY.e8Undecodable,
+  XRAY_COPY.e11MultiUpload,
+  XRAY_COPY.heic,
+  XRAY_COPY.noImage,
+])
+
+/** `xray.notices` codes (server contract) and the copy each shows as a general notice. `orientation_missing` and
+ * `side_conflict` are shown where they apply (the lateral plane, the Side field). */
+export const XRAY_NOTICE_COPY: Record<string, string> = {
+  multiframe: XRAY_COPY.e6Multiframe,
+  for_processing: XRAY_COPY.e7ForProcessing,
+  burned_in: XRAY_COPY.e10BurnedIn,
+  phone_photo: XRAY_COPY.e9PhonePhoto,
 }

@@ -120,8 +120,13 @@ export interface Manifest {
   /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
   combined?: { web: string; print?: string }
   volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; image?: string }
-  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR). */
+  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray. */
   kind?: string
+  /** X-ray results (`kind: "xray_2d"`): the display image file, its size, and the reference-anatomy note. */
+  image?: string
+  dimensions?: { rows: number; columns: number }
+  pixel_spacing_mm?: number[] | null
+  reference_anatomy?: { patient_specific_3d: boolean; note: string }
   /** MR series classification: a bare value or the classifier record `{classification, rule, measured, ...}`. */
   classification?: MrClassification | { classification?: MrClassification } | null
   /** Data-driven display window for non-HU images. */
@@ -129,11 +134,17 @@ export interface Manifest {
   intensity_units?: string | null
   /** Plain-language notices to show next to the images (e.g. "Limited 3D: this series is not volumetric"). */
   warnings?: string[]
-  /** 'complete' on upload results written after meshing; absent on older results. */
-  stage?: 'complete'
+  /** 'complete' on upload results written after meshing; 'draft' on the coarse CPU draft (`draft/manifest.json`,
+   * ANN-73); absent on older results. */
+  stage?: 'complete' | 'draft'
+  /** Present on draft results only: how coarse the draft is and which model made it. */
+  draft?: DraftInfo
   /** Imaging modality of `volumes.ct`; absent means CT. */
   modality?: string
+  /** Free-form provenance. `source.kind` ("pipeline" | "reference") says where the meshes come from, see {@link meshSource}. */
   source?: Record<string, string>
+  /** Set by the S2 mesher (`emgmirror.ctmesh <version>`). */
+  generator?: string
   study?: StudyInfo
   /** Intake adapter and source-to-canonical geometry record, when produced by upload processing. */
   intake?: Record<string, unknown>
@@ -141,6 +152,11 @@ export interface Manifest {
   processing?: ProcessingSummary
   /** Optional region-aware finding analysis sidecar; independent of segmentation. */
   analysis?: AnalysisReference
+}
+
+export interface DraftInfo {
+  resolution_mm: number
+  source: string
 }
 
 export type MrClassification = 'volumetric' | '2d_multislice'
@@ -186,6 +202,8 @@ export interface JobStatus {
   /** false when retrying the same upload gives the same answer (refused input) */
   retryable?: boolean
   preview?: { ready: boolean; file: string; url: string; seconds?: number }
+  /** CPU draft bones (ANN-73): `file` is relative to the result folder, e.g. `draft/manifest.json`. */
+  draft?: { ready: boolean; file?: string; url?: string; seconds?: number; error_class?: ErrorClass }
 }
 
 /** One structure as the viewer uses it. */
@@ -282,6 +300,18 @@ export async function loadPreview(base: string): Promise<Preview> {
   return p
 }
 
+/** Folder of the draft result inside the result folder (meshes are relative to it). */
+export const DRAFT_DIR = 'draft/'
+
+/** The coarse draft model published before the full-quality one (ANN-73). */
+export async function loadDraft(base: string): Promise<Manifest> {
+  const r = await fetch(join(base, DRAFT_DIR + 'manifest.json'), { cache: 'no-store' })
+  if (!r.ok) throw new Error(`Could not read the draft (HTTP ${r.status}).`)
+  const m = (await r.json()) as Manifest
+  if (m.version !== 1 || m.stage !== 'draft' || !hasModel(m)) throw new Error('The draft does not match the supported format.')
+  return m
+}
+
 /** Job ids are 24 lowercase hex characters (see ctapp.server). */
 export function validJob(job: string | null): string | null {
   return job && /^[0-9a-f]{24}$/.test(job) ? job : null
@@ -306,6 +336,24 @@ export async function loadJob(job: string): Promise<JobStatus | null> {
 /** True when HU windows apply (CT); results without a modality are CT. */
 export function isCT(modality: string | undefined): boolean {
   return !modality || modality.toUpperCase() === 'CT'
+}
+
+/** Where a result's 3D shapes come from: our segmentation and meshing pipeline, or a reference dataset's own surfaces. */
+export type MeshSourceKind = 'pipeline' | 'reference' | 'unknown'
+
+/**
+ * Mesh provenance for user-facing wording (ANN-26). An explicit `source.kind` wins; otherwise a manifest written
+ * by the S2 mesher (`generator: "emgmirror.ctmesh ..."`) or completed by the upload app (`stage: "complete"`) is
+ * ours, and one that names a source `dataset` is reference data. Anything else is `unknown` (neutral wording).
+ */
+export function meshSource(m: Manifest | null | undefined): MeshSourceKind {
+  if (!m) return 'unknown'
+  const kind = m.source?.kind
+  if (kind === 'pipeline' || kind === 'reference') return kind
+  if (typeof m.generator === 'string' && m.generator.startsWith('emgmirror.')) return 'pipeline'
+  if (m.stage === 'complete') return 'pipeline'
+  if (m.source?.dataset) return 'reference'
+  return 'unknown'
 }
 
 /** True when the result has a 3D model to show. */

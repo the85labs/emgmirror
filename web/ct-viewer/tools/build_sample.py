@@ -328,6 +328,8 @@ def main() -> None:
         "axes": "glTF (+Y up, from patient LPS)",
         "lps_to_gltf": LPS_TO_GLTF.tolist(),
         "source": {
+            # meshes come from a reference dataset, not the emgmirror pipeline (viewer footer wording, ANN-26)
+            "kind": "reference",
             "dataset": dataset_name,
             "doi": doi,
             "subject": src.name,

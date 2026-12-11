@@ -1,0 +1,7 @@
+# Image-data files that deploy/ctapp/stage.sh may put into the build context (ANN-68).
+# Exact paths relative to the staged folder, one per line. Only PUBLIC, licensed data may be listed;
+# a change to this file needs review. Personal scans are never listed and never committed.
+#
+# Public TotalSegmentator subject s0024 (CC BY 4.0), see web/ct-viewer/public/demo/whole-skeleton/SOURCE.txt
+web/ct-viewer/public/demo/whole-skeleton/ct_preview.nii.gz
+web/ct-viewer/public/demo/whole-skeleton/labels_preview.nii.gz

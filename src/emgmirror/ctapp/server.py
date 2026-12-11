@@ -2,19 +2,39 @@
 
 One process: serves the built viewer, accepts one CT upload per job (NIfTI or a zip of DICOM files),
 runs the segmentation engine (``emgmirror.ctseg``) and the mesh pipeline (``emgmirror.ctmesh``) in a
-single background worker, and serves the result folder the viewer opens. Right after intake the
+single background worker, and serves the result folder the viewer opens. A single X-ray (DICOM CR/DX,
+PNG or JPEG) skips segmentation and meshing: it becomes ``result/xray.png`` with a ``kind: "xray_2d"``
+manifest, and its original upload is removed once that succeeds (ANN-65). Right after intake the
 canonical volume is published with ``result/preview.json`` (job step ``preview_ready``) so the viewer can
-show a 3D volume render while segmentation and meshing continue.
+show a 3D volume render while segmentation and meshing continue. On CPU (``CTAPP_DEVICE=cpu``, ``CTAPP_DRAFT``
+not "0") a coarse 3 mm draft bone model is then published in ``result/draft/`` (status ``draft.ready``) before
+the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
+
+Access (ANN-30, ``auth``): every job route (``/api/jobs...``) and every result file (``/results/{job}/...``)
+needs a signed-in user, asserted by the authenticating reverse proxy the server must sit behind; without one the
+answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
+runs without the proxy as a fixed local user and only on localhost. Job responses are ``Cache-Control: no-store``.
+
+Deletion and retention (ANN-30): ``DELETE /api/jobs/{job}`` removes the whole job folder of any kind (stopping
+its worker first) and returns the deletion time. A background sweeper (every ``CTAPP_SWEEP_INTERVAL_S``, default
+3600 s) deletes jobs older than ``CTAPP_RETENTION_DAYS`` through the same path; unset (the default, pending the
+ANN-79 owner) means no automatic deletion. ``GET /api/config`` exposes both values so UI copy comes from config.
+``audit.log`` (``audit``) records access and deletion without image-derived data. Storage goes through
+``storage.JobStorage`` (local disk today; persistent object storage awaits founder + Senior PM approval).
 
 Privacy: the derived NIfTI contains image pixels and physical geometry, not the DICOM headers.
-The original upload package is retained and may still contain identifying DICOM tags. Jobs older
-than ``CTAPP_RETENTION_HOURS`` (default 24 hours) are removed when a later upload creates a job;
-there is no periodic cleanup timer. Logs carry job ids only, never file names.
+The original upload package is retained and may still contain identifying DICOM tags. Logs carry job ids only,
+never file names, user identities or DICOM metadata.
+
+Consent (ANN-77): ``POST /api/jobs`` requires ``consent_at`` (ISO 8601) and ``notice_version`` from the notice
+the user agreed to, and stores both in the job's ``status.json``; without them it refuses with 400, unless
+``CTAPP_DEV=1``.
 
 Research use, not for diagnosis or surgical planning.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -30,16 +50,24 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
+from emgmirror.ctapp.version import router as version_router
 
 DATA = Path(os.environ.get("CTAPP_DATA", "/tmp/ctapp"))
 WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "web" / "ct-viewer" / "dist"))
 MAX_UPLOAD = int(os.environ.get("CTAPP_MAX_UPLOAD_MB", "1500")) * 1024 * 1024
-RETENTION_H = float(os.environ.get("CTAPP_RETENTION_HOURS", "24"))
 FAST = os.environ.get("CTAPP_FAST", "0") == "1"
 DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
 ENABLE_MOOSE = os.environ.get("CTAPP_ENABLE_MOOSE", "1").lower() not in {"0", "false", "no"}
+# ANN-73: on CPU, a coarse bone model (TotalSegmentator ``total`` 3 mm) is published first so the user is not
+# left waiting the 30+ minutes a full-resolution CPU run takes. "0" disables it; it never runs on GPU.
+DRAFT = os.environ.get("CTAPP_DRAFT", "1").lower() not in {"0", "false", "no"}
+DRAFT_DIR = "draft"
+DRAFT_MESH_MM = 3.0
+DRAFT_INFO = {"resolution_mm": 3, "source": "totalsegmentator:total-fast"}
 JOB_ID_CHARS = set("0123456789abcdef")
 
 # Validate the app's fixed pipeline configuration before accepting scans. In skeletal-first mode, a fast
@@ -51,8 +79,18 @@ except ValueError as exc:
 
 JOBS = DATA / "jobs"
 JOBS.mkdir(parents=True, exist_ok=True)
+AUDIT_LOG = DATA / "audit.log"
 work: "queue.Queue[str]" = queue.Queue()
-app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    _refuse_dev_on_public_host()
+    yield
+
+
+app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None, lifespan=_lifespan)
+app.include_router(version_router)  # GET /api/version (ANN-68)
 
 STEPS = ["received", "reading", "preview_ready", "segmenting", "building 3D", "done"]
 PREVIEW_FILE = "preview.json"
@@ -92,14 +130,200 @@ def _log(job: str, msg: str) -> None:
     print(f"[ctapp] job={job} {msg}", flush=True)
 
 
-def _cleanup() -> None:
-    cutoff = time.time() - RETENTION_H * 3600
-    for d in JOBS.iterdir():
+def _storage() -> LocalDiskStorage:
+    """The job store (``storage.JobStorage``); built per call so ``JOBS`` can be redirected (tests)."""
+    return LocalDiskStorage(JOBS)
+
+
+def _audit(who: str, job: str, action: str, **extra) -> None:
+    try:
+        audit.write(AUDIT_LOG, who, auth.job_ref(job), action, **extra)
+    except OSError as e:  # an unwritable audit log is reported, never silently ignored
+        print(f"[ctapp] audit log write failed: {type(e).__name__}", flush=True)
+
+
+# ------------------------------------------------------------------ retention and deletion (ANN-30)
+def retention_days() -> float | None:
+    """``CTAPP_RETENTION_DAYS``: jobs older than this are deleted by the sweeper. Unset, empty or not a positive
+    number: no automatic deletion. The value is set by the ANN-79 owner (pending regulatory)."""
+    raw = os.environ.get("CTAPP_RETENTION_DAYS", "").strip()
+    try:
+        days = float(raw) if raw else None
+    except ValueError:
+        days = None
+    return days if days is not None and days > 0 and math.isfinite(days) else None
+
+
+def sweep_interval_s() -> float:
+    try:
+        return max(1.0, float(os.environ.get("CTAPP_SWEEP_INTERVAL_S", "3600")))
+    except ValueError:
+        return 3600.0
+
+
+def keep_consent_after_delete() -> bool:
+    """``CTAPP_KEEP_CONSENT_AFTER_DELETE=1`` keeps a minimal consent line in the audit log after a delete (AC 14;
+    pending regulatory, ANN-79). Default: the consent record is deleted with the job."""
+    return os.environ.get("CTAPP_KEEP_CONSENT_AFTER_DELETE", "").lower() in {"1", "true", "yes"}
+
+
+_CANCEL_LOCK = threading.Lock()
+_CANCELLED: set[str] = set()  # deleted jobs a worker must not (continue to) process; job ids in memory only
+_CURRENT: dict[str, str | None] = {"job": None}  # the job the worker is processing
+
+
+class JobCancelled(Exception):
+    """The job was deleted while the worker had it."""
+
+
+def _cancelled(job: str) -> bool:
+    with _CANCEL_LOCK:
+        return job in _CANCELLED
+
+
+def _check_cancel(job: str) -> None:
+    if _cancelled(job):
+        raise JobCancelled(job)
+
+
+def _proc_table() -> tuple[dict[int, int], dict[int, str]]:
+    parent: dict[int, int] = {}
+    cmd: dict[int, str] = {}
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
         try:
-            if d.is_dir() and d.stat().st_mtime < cutoff:
-                shutil.rmtree(d, ignore_errors=True)
+            stat = (p / "stat").read_text()
+            parent[int(p.name)] = int(stat[stat.rindex(")") + 2:].split()[1])
+            cmd[int(p.name)] = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except (OSError, ValueError, IndexError):
+            continue
+    return parent, cmd
+
+
+def _job_processes(job: str) -> list[int]:
+    """Pids of this server's pipeline subprocesses for ``job`` and all their descendants (Linux ``/proc``).
+
+    A pipeline command line always names a path inside the job folder (``JOBS/{job}/...``); engine helpers
+    (multiprocessing workers) are found as descendants. Only processes descended from this server match."""
+    if not Path("/proc").is_dir():
+        return []  # elsewhere the worker stops at its next step (``_check_cancel``)
+    marker = str(JOBS / job) + os.sep
+    parent, cmd = _proc_table()
+    me = os.getpid()
+
+    def descends_from(pid: int, root: int) -> bool:
+        seen = set()
+        while pid in parent and pid not in seen:
+            seen.add(pid)
+            pid = parent[pid]
+            if pid == root:
+                return True
+        return False
+
+    roots = [pid for pid, c in cmd.items() if marker in c and pid != me and descends_from(pid, me)]
+    return sorted({pid for pid in parent if pid in roots or any(descends_from(pid, r) for r in roots)})
+
+
+def _gone(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat[stat.rindex(")") + 2] == "Z"
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def _kill_job_processes(job: str, grace_s: float = 5.0) -> int:
+    """Stop the job's running pipeline subprocesses (SIGTERM, then SIGKILL after ``grace_s``)."""
+    import signal
+
+    pids = _job_processes(job)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+    deadline = time.time() + grace_s
+    alive = list(pids)
+    while alive and time.time() < deadline:
+        alive = [pid for pid in alive if not _gone(pid)]
+        if alive:
+            time.sleep(0.05)
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return len(pids)
+
+
+def delete_job_data(job: str, who: str, action: str = "delete") -> str:
+    """Delete everything of ``job`` (any kind: X-ray, CT, MR) and record it; returns the deletion time (ISO).
+
+    Order: mark the job cancelled (the worker skips it if still queued, or aborts and cleans up after its current
+    step), stop its pipeline subprocesses, then remove the whole job folder: the upload, ``xray.png``,
+    ``intake.json``, manifests, the confirmed region and its history, every log (``log.txt``, ``log_draft.txt``),
+    ``status.json`` (with ``owner_id``, ``consent_at``, ``notice_version``), volumes, previews, labels, meshes, the
+    draft, analysis and exports. Nothing outside the job folder names the job: the queue holds ids in memory only
+    and the audit log stores a one-way ``job_ref``."""
+    store = _storage()
+    st = store.read_status(job)
+    with _CANCEL_LOCK:
+        _CANCELLED.add(job)
+    if _CURRENT["job"] == job:
+        _kill_job_processes(job)
+    store.delete(job)
+    with _CANCEL_LOCK:
+        # a queued or running job is dropped by the worker, which also clears the mark
+        if st.get("state") not in ("queued", "running") and _CURRENT["job"] != job:
+            _CANCELLED.discard(job)
+    deleted_at = audit.now_iso()
+    if keep_consent_after_delete() and st.get("consent_at"):
+        _audit(who, job, "consent-kept", job_id_hash=auth.job_ref(job), consent_at=st.get("consent_at"),
+               notice_version=st.get("notice_version"), deleted_at=deleted_at)
+    _audit(who, job, action)
+    _log(job, "deleted" if action == "delete" else "deleted by the retention schedule")
+    return deleted_at
+
+
+def sweep(now: float | None = None) -> list[str]:
+    """Delete every job older than ``retention_days()`` (none when unset). Age counts from job creation."""
+    days = retention_days()
+    if days is None:
+        return []
+    cutoff = (time.time() if now is None else now) - days * 86400
+    store = _storage()
+    removed = []
+    for job in store.list_jobs():
+        created = store.read_status(job).get("created")
+        if not isinstance(created, (int, float)):
+            created = store.modified(job)
+        if created is not None and created < cutoff:
+            delete_job_data(job, "system", "sweep-delete")
+            removed.append(job)
+    return removed
+
+
+_cleanup = sweep  # the old upload-triggered name; uploads no longer trigger clean-up
+
+
+def _sweeper(stop: threading.Event, interval: float | None) -> None:
+    while True:
+        try:
+            sweep()
+        except Exception as e:  # noqa: BLE001 - the schedule must keep running
+            print(f"[ctapp] retention sweep failed: {type(e).__name__}", flush=True)
+        if stop.wait(interval if interval is not None else sweep_interval_s()):
+            return
+
+
+def start_sweeper(interval: float | None = None) -> tuple[threading.Thread, threading.Event]:
+    """Start the retention schedule: a sweep now, then every ``interval`` s (default ``CTAPP_SWEEP_INTERVAL_S``,
+    re-read each round). Independent of uploads. Returns the thread and the event that stops it."""
+    stop = threading.Event()
+    t = threading.Thread(target=_sweeper, args=(stop, interval), name="ctapp-retention", daemon=True)
+    t.start()
+    return t, stop
 
 
 # ------------------------------------------------------------------ conversion
@@ -129,7 +353,8 @@ def _series_listing(d: Path) -> dict:
 
 def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
     """Route by intake modality. Returns True when the job was finished here (MR volume-only);
-    False for CT, which continues through segmentation and meshing. X-ray raises a plain message."""
+    False for CT, which continues through segmentation and meshing. X-ray jobs never get here
+    (``_finish_xray``)."""
     from emgmirror.ctapp.modality import route_for, write_volume_only_result
 
     if route_for(d) == "CT":
@@ -141,6 +366,23 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
     _status(d, state="done", step="done", seconds=round(time.time() - t0))
     _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
     return True
+
+
+def _finish_xray(job: str, d: Path, t0: float) -> None:
+    """Finish an X-ray job (ANN-65): write the ``xray_2d`` manifest next to ``result/xray.png``, then remove the
+    original upload and its extracted copy, which may hold identifying DICOM tags or image metadata. Only the
+    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job keeps its upload for retry, under
+    the usual retention policy."""
+    from emgmirror.ctapp.modality import write_xray_result
+
+    write_xray_result(job, d)
+    for up in d.glob("upload.*"):
+        up.unlink(missing_ok=True)
+    shutil.rmtree(d / "input_package", ignore_errors=True)
+    for stale in ("input_package.json", SERIES_FILE):
+        (d / stale).unlink(missing_ok=True)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
 
 
 def _write_json(f: Path, doc: dict) -> None:
@@ -331,6 +573,7 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
     """Run one pipeline step; a failure raises a classified ``failures.JobFailure`` (see that module)."""
     from emgmirror.ctapp import failures
 
+    _check_cancel(job)
     log = d / "log.txt"
     try:
         with log.open("a") as fh:
@@ -339,6 +582,7 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
     except subprocess.TimeoutExpired:
         _log(job, "step timed out")
         raise failures.timeout() from None
+    _check_cancel(job)  # deleted while the step ran (its process was stopped): no failure to classify
     if p.returncode != 0 and ok_if is not None and ok_if.exists():
         return  # finished with QC warnings on some structures: the result is still usable
     if p.returncode != 0:
@@ -351,18 +595,144 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
         raise failure
 
 
+MESH_PY = ("import sys; from emgmirror.ctmesh.pipeline import run, PipelineParams; "
+           "run(sys.argv[1], sys.argv[2], sys.argv[3], "
+           "params=PipelineParams(dicom_seg=False, per_structure_files=False))")
+# one thread per mesh worker: the pool already uses the CPUs
+MESH_ENV = {"OMP_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "1"}
+
+
+def _draft_enabled() -> bool:
+    """A draft pass only helps where the full pass is slow (CPU) and is not already the fast model."""
+    return DRAFT and DEVICE == "cpu" and not FAST
+
+
+def _move_log_tail(log: Path, mark: int, dst: Path) -> None:
+    """Move what was appended to ``log`` after byte ``mark`` into ``dst``.
+
+    The draft pass writes to the same ``log.txt`` as the final pass (``_run``). Its output is moved aside so
+    a later failure of the final pass is classified (ANN-29) from the final pass's own log tail only.
+    """
+    try:
+        if not log.exists() or log.stat().st_size <= mark:
+            return
+        with log.open("r+b") as fh:
+            fh.seek(mark)
+            tail = fh.read()
+            fh.truncate(mark)
+        with dst.open("ab") as out:
+            out.write(tail)
+    except OSError:
+        pass
+
+
+def _bones_only(seg: Path) -> None:
+    """Keep only bone labels (ontology ``kind == "bone"``) in ``seg/labels.nii.gz`` and ``seg/labels.json``.
+
+    The draft is a bone model: organs, vessels and muscles are left to the full pass, which keeps the draft's
+    meshing time down.
+    """
+    import numpy as np
+    import SimpleITK as sitk
+    from emgmirror.ctseg import ontology
+
+    bone_ids = [lab.id for lab in ontology.by_id().values() if lab.kind == "bone"]
+    img = sitk.ReadImage(str(seg / "labels.nii.gz"))
+    arr = sitk.GetArrayFromImage(img)
+    arr[~np.isin(arr, bone_ids)] = 0
+    out = sitk.GetImageFromArray(arr)
+    out.CopyInformation(img)
+    sitk.WriteImage(out, str(seg / "labels.nii.gz"), True)
+    doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
+    keep = set(bone_ids)
+    doc["labels"] = [lab for lab in doc.get("labels", []) if lab.get("id") in keep]
+    (seg / "labels.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _run_draft(job: str, d: Path, ct: Path, t0: float) -> None:
+    """Publish a coarse bone model (``result/draft/``) before the full pass (ANN-73).
+
+    TotalSegmentator ``total`` at 3 mm (profile ``standard`` with ``--fast``, no region subtasks, no MOOSE);
+    its bone labels only are meshed on a 3 mm grid. Writes ``result/draft/manifest.json`` (``stage: "draft"``) and records
+    ``draft: {ready, file, url, seconds}`` in status.json. Any failure is logged and recorded as
+    ``draft: {ready: false, error_class}`` and never fails the job; the final pass runs regardless.
+    """
+    from emgmirror.ctapp.failures import classify_exception
+
+    seg = d / "seg_draft"
+    out = d / "result" / DRAFT_DIR
+    log = d / "log.txt"
+    mark = log.stat().st_size if log.exists() else 0
+    t = time.time()
+    try:
+        _status(d, step="segmenting")
+        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
+               "--build", "research", "--profile", "standard", "--fast", "--tasks", "", "--no-moose",
+               "--device", "cpu"]
+        _run(cmd, job, d)
+        seg_s = time.time() - t
+        _bones_only(seg)
+        _resample_labels(seg / "labels.nii.gz", seg / "labels_mesh.nii.gz", mm=DRAFT_MESH_MM)
+        out.mkdir(parents=True, exist_ok=True)
+        # its own ok_if: a draft manifest can never stand in for the final mesher's result/manifest.json
+        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(out), str(seg / "labels.json")],
+             job, d, ok_if=out / "manifest.json", env=MESH_ENV)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        m.update(stage="draft", draft=dict(DRAFT_INFO), modality="CT")
+        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
+        _write_json(out / "manifest.json", m)
+        seconds = round(time.time() - t0, 1)
+        _status(d, draft={"ready": True, "file": f"{DRAFT_DIR}/manifest.json", "url": f"/results/{job}/{DRAFT_DIR}/",
+                          "seconds": seconds, "segment_seconds": round(seg_s, 1),
+                          "mesh_seconds": round(time.time() - t - seg_s, 1)})
+        _log(job, f"draft ready in {seconds:.1f}s")
+    except Exception as e:  # noqa: BLE001 - the draft is an enhancement; the full pass still runs
+        failure = classify_exception(e, job)
+        shutil.rmtree(out, ignore_errors=True)  # never leave a half-written draft for the viewer
+        _status(d, draft={"ready": False, "error_class": failure.error_class})
+        _log(job, f"draft failed: {type(e).__name__} ({failure.error_class})")
+    finally:
+        shutil.rmtree(seg, ignore_errors=True)
+        _move_log_tail(log, mark, d / "log_draft.txt")
+
+
 def _process(job: str) -> None:
+    """Process one job; a job deleted before or during processing is dropped and its folder removed."""
+    if _cancelled(job):
+        with _CANCEL_LOCK:
+            _CANCELLED.discard(job)
+        _storage().delete(job)
+        return
+    _CURRENT["job"] = job
+    try:
+        _process_job(job)
+    finally:
+        _CURRENT["job"] = None
+        if _cancelled(job):  # deleted meanwhile: a step may have recreated files after the delete
+            _storage().delete(job)
+            with _CANCEL_LOCK:
+                _CANCELLED.discard(job)
+
+
+def _process_job(job: str) -> None:
     d = JOBS / job
     t0 = time.time()
     try:
         _status(d, state="running", step="reading")
         ct = _to_nifti(job, d)
+        _check_cancel(job)
         from emgmirror.ctapp.modality import route_for
 
-        modality = route_for(d)  # raises the plain X-ray message for CR/DX
+        modality = route_for(d)  # "CT", "MR" or "xray"
+        _status(d, kind=modality)
+        if modality == "xray":  # ANN-65: a 2D image only; no preview volume, segmentation or meshing
+            _finish_xray(job, d, t0)
+            return
         _write_preview(job, d, ct, t0, modality=modality)
         if _finish_non_ct(job, d, ct, t0):
             return
+        if _draft_enabled():
+            _run_draft(job, d, ct, t0)
         _status(d, step="segmenting")
         seg = d / "seg"
         cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
@@ -377,13 +747,8 @@ def _process(job: str) -> None:
         labels_native = seg / "labels_native.nii.gz"
         labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
         mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
-        mesh_py = ("import sys; from emgmirror.ctmesh.pipeline import run, PipelineParams; "
-                   "run(sys.argv[1], sys.argv[2], sys.argv[3], "
-                   "params=PipelineParams(dicom_seg=False, per_structure_files=False))")
-        _run([sys.executable, "-c", mesh_py, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
-             job, d, ok_if=res / "manifest.json",
-             # one thread per mesh worker: the pool already uses the CPUs
-             env={"OMP_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "1"})
+        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
+             job, d, ok_if=res / "manifest.json", env=MESH_ENV)
         if not (res / "ct.nii.gz").exists():  # normally already published with the preview
             shutil.copy2(ct, res / "ct.nii.gz")
         if labels_to_ct["resampled"]:
@@ -462,6 +827,9 @@ def _process(job: str) -> None:
         _status(d, state="done", step="done", seconds=round(time.time() - t0))
         _log(job, f"done in {time.time() - t0:.0f}s")
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
+        if isinstance(e, JobCancelled) or _cancelled(job):
+            _log(job, "stopped: the job was deleted")
+            return
         from emgmirror.ctapp.failures import classify_exception
 
         failure = classify_exception(e, job)
@@ -474,11 +842,73 @@ def _worker() -> None:
         job = work.get()
         try:
             _process(job)
+        except Exception as e:  # noqa: BLE001 - one job never stops the worker
+            print(f"[ctapp] job={job} worker error: {type(e).__name__}", flush=True)
         finally:
             work.task_done()
 
 
 threading.Thread(target=_worker, daemon=True).start()
+_SWEEPER = start_sweeper()
+
+
+# ------------------------------------------------------------------ access control (ANN-30)
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def _audit_action(method: str, path: str) -> str | None:
+    """Audit action for an access to an existing job (create and delete are recorded by their routes)."""
+    if method == "DELETE":
+        return None
+    if method in ("GET", "HEAD"):
+        return "download" if path.startswith("/results/") else "view"
+    for suffix, action in (("/confirm", "confirm"), ("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
+        if path.endswith(suffix):
+            return action
+    return "view"
+
+
+@app.middleware("http")
+async def access_control(request: Request, call_next):
+    """Sign-in, per-owner access, no-store caching and the audit entry for every job route and result file.
+
+    Matching is by path prefix (``auth.PROTECTED_PREFIXES``), so routes added later under ``/api/jobs/{job}/...``
+    (e.g. ``POST /api/jobs/{job}/xray/confirm``) are covered without changes here. Not signed in: 401. Unknown
+    job or someone else's job: 404 (job ids cannot be probed)."""
+    path = request.url.path
+    if not auth.requires_user(path):
+        response = await call_next(request)
+        if path.startswith("/api/"):
+            response.headers.update(_NO_STORE)
+        return response
+    if auth.dev_mode() and not auth.serving_on_loopback(request.scope):
+        return JSONResponse({"detail": "Development mode serves localhost only."}, 403, headers=_NO_STORE)
+    user = auth.identity(request.headers)
+    if user is None:
+        return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
+    owner = auth.owner_id(user)
+    request.state.owner = owner
+    job = auth.job_in_path(path)
+    if job is not None:
+        store = _storage()
+        if len(job) != 24 or not set(job) <= JOB_ID_CHARS or not store.exists(job):
+            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+        if store.read_status(job).get("owner_id") != owner:
+            _audit(owner, job, "denied", status=404)
+            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+    response = await call_next(request)
+    response.headers.update(_NO_STORE)
+    action = _audit_action(request.method, path) if job is not None else None
+    if action:
+        _audit(owner, job, action, status=response.status_code)
+    return response
+
+
+def _owner(request: Request) -> str:
+    owner = getattr(request.state, "owner", None)
+    if not owner:  # the middleware sets it on every job route; never act on a job without it
+        raise HTTPException(401, "Sign in to continue.")
+    return owner
 
 
 # ------------------------------------------------------------------ API
@@ -493,21 +923,54 @@ def _modality_hint(modality: str | None) -> str | None:
         raise HTTPException(400, str(exc)) from None
 
 
+NOTICE_VERSION_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+CONSENT_REQUIRED = "Please read the notice and agree to it before uploading."
+
+
+def _consent(consent_at: str | None, notice_version: str | None) -> dict:
+    """The consent record stored with every job (ANN-77; ANN-30 reuses it): when the user agreed, and to which
+    notice version. Both are required; ``CTAPP_DEV=1`` (read per request) lets a developer create a job without
+    them. A value that is present is always checked, in dev too."""
+    consent_at = (consent_at or "").strip()
+    notice_version = (notice_version or "").strip()
+    if not consent_at and not notice_version and os.environ.get("CTAPP_DEV") == "1":
+        return {"consent_at": None, "notice_version": None}
+    if not consent_at or not notice_version:
+        raise HTTPException(400, CONSENT_REQUIRED)
+    from datetime import datetime
+
+    try:
+        when = datetime.fromisoformat(consent_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The consent time is not a valid date. Reload the page and agree to the notice again.") from None
+    if when.tzinfo is None:
+        raise HTTPException(400, "The consent time has no time zone. Reload the page and agree to the notice again.")
+    if len(notice_version) > 64 or not set(notice_version) <= NOTICE_VERSION_CHARS:
+        raise HTTPException(400, "The notice version is not valid. Reload the page and agree to the notice again.")
+    return {"consent_at": when.isoformat(), "notice_version": notice_version}
+
+
 @app.post("/api/jobs")
-def create_job(name: str = "scan.zip", modality: str | None = None):
+def create_job(request: Request, name: str = "scan.zip", modality: str | None = None,
+               consent_at: str | None = None, notice_version: str | None = None):
+    """Create a job owned by the signed-in user (``owner_id``). ``consent_at`` and ``notice_version`` (the ANN-77
+    consent record, refused without it outside ``CTAPP_DEV=1``) are stored on the job and deleted with it (AC 14)."""
     from emgmirror.ctapp.intake import upload_suffix
 
+    owner = _owner(request)
+    consent = _consent(consent_at, notice_version)
     hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
-        raise HTTPException(400, "Upload a CT series ZIP or a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, .mhd, .hdr).")
-    _cleanup()
+        raise HTTPException(400, "Upload a CT series ZIP, a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, "
+                                 ".mhd, .hdr), or a single X-ray (.dcm, .png, .jpg).")
     job = secrets.token_hex(12)
-    d = JOBS / job
-    d.mkdir()
+    d = _storage().create(job)
     ext = suffix
     (d / f"upload{ext}").touch()
-    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint)
+    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint,
+            owner_id=owner, **consent)
+    _audit(owner, job, "create", status=200)
     return {"job": job}
 
 
@@ -531,7 +994,11 @@ async def upload_part(job: str, n: int, request: Request):
             fh.write(chunk)
     for stale in (SERIES_FILE, "input_package.json"):  # a listing made before this part is out of date
         (d / stale).unlink(missing_ok=True)
-    _status(d, parts=n + 1, size=size)
+    try:
+        _status(d, parts=n + 1, size=size)
+    except FileNotFoundError:  # deleted while this part was arriving
+        shutil.rmtree(d, ignore_errors=True)
+        raise HTTPException(404, "not found") from None
     return {"received": n + 1, "size": size}
 
 
@@ -599,9 +1066,9 @@ def retry_job(job: str):
     up = next(d.glob("upload.*"), None)
     if up is None or not up.stat().st_size:
         raise HTTPException(410, "The upload is no longer stored. Upload the scan again.")
-    for sub in ("result", "seg", "input_package"):
+    for sub in ("result", "seg", "seg_draft", "input_package"):
         shutil.rmtree(d / sub, ignore_errors=True)
-    for key in ("error", "error_class", "action", "retryable", "preview", "seconds"):
+    for key in ("error", "error_class", "action", "retryable", "preview", "draft", "seconds"):
         st.pop(key, None)
     st.update(state="queued", step="received", retries=retries + 1, updated=time.time())
     tmp = (d / "status.json").with_suffix(".tmp")
@@ -621,10 +1088,13 @@ def job_status(job: str):
 
 
 @app.delete("/api/jobs/{job}")
-def delete_job(job: str):
-    d = _job_dir(job)
-    shutil.rmtree(d, ignore_errors=True)
-    return {"deleted": job}
+def delete_job(job: str, request: Request):
+    """Delete a job of any kind (X-ray, CT, MR) and everything it produced, also while it is queued or running.
+    Returns the deletion time; afterwards every route and result URL of the job answers 404."""
+    owner = _owner(request)
+    _job_dir(job)
+    deleted_at = delete_job_data(job, owner, "delete")
+    return {"deleted": job, "deleted_at": deleted_at}
 
 
 @app.get("/results/{job}/{path:path}")
@@ -633,7 +1103,7 @@ def result_file(job: str, path: str):
     f = (root / path).resolve()
     if root not in f.parents or not f.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(f)
+    return FileResponse(f, headers=dict(_NO_STORE))
 
 
 @app.get("/api/health")
@@ -641,14 +1111,79 @@ def health():
     return JSONResponse({"ok": True, "queue": work.qsize()})
 
 
+# ------------------------------------------------------------------ X-ray confirm (ANN-67)
+@app.get("/api/xray/regions")
+def xray_regions_vocabulary():
+    """The body areas, views and sides of the X-ray confirm form (``xray_confirm.vocabulary_payload``)."""
+    from emgmirror.ctapp.xray_confirm import vocabulary_payload
+
+    return vocabulary_payload()
+
+
+@app.post("/api/jobs/{job}/xray/confirm")
+async def xray_confirm(job: str, request: Request):
+    """Store the user's confirmed body area, view and side for a finished X-ray job (``xray_confirm.confirm``)."""
+    from emgmirror.ctapp.xray_confirm import ConfirmError, confirm
+
+    d = _job_dir(job)
+    try:
+        body = json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    try:
+        entry = confirm(d, body)
+    except ConfirmError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    _log(job, f"x-ray confirmed ({entry['by']})")
+    return {"job": job, "xray_confirmed": entry}
+
+
+@app.get("/api/config")
+def public_config():
+    """Public settings the UI words its copy from: retention statements come only from here (AC 12).
+
+    ``retention_days`` is ``null`` until the ANN-79 owner sets ``CTAPP_RETENTION_DAYS``; the UI then makes no
+    timing promise. It is the only retention value: the sweeper uses it and the ANN-77 notice words it.
+    Additive: other stories (e.g. ANN-77 consent) may add keys."""
+    return {
+        "retention_days": retention_days(),
+        "sweep_interval_s": sweep_interval_s(),
+        "auth": "dev" if auth.dev_mode() else "proxy",
+        "keep_consent_after_delete": keep_consent_after_delete(),
+        # ANN-77 notice: words ``retention_days`` above (the one retention value) and shows this contact
+        "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
+    }
+
+
 if WEB.is_dir():
     app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+
+
+def _cli_host(argv: list[str] | None = None) -> str | None:
+    """The ``--host`` given on a uvicorn command line, if any (uvicorn's own default is 127.0.0.1)."""
+    argv = sys.argv if argv is None else argv
+    for i, a in enumerate(argv):
+        if a == "--host" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--host="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def _refuse_dev_on_public_host() -> None:
+    """``CTAPP_DEV=1 uvicorn emgmirror.ctapp.server:app --host 0.0.0.0`` does not start (AC 4). Other launchers
+    are covered per request by ``access_control`` (dev mode answers only on a loopback address)."""
+    host = _cli_host() if "uvicorn" in " ".join(sys.argv[:3]) else None
+    if host:
+        auth.check_bind_host(host)
 
 
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    host = os.environ.get("HOST", "127.0.0.1" if auth.dev_mode() else "0.0.0.0")
+    auth.check_bind_host(host)
+    uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8080")))
 
 
 if __name__ == "__main__":
