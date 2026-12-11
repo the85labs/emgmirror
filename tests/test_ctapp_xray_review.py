@@ -390,3 +390,57 @@ def test_r1_appledouble_copy_of_a_dicom_header_is_ignored(tmp_path, junk):
     header = b"\x08\x00\x05\x00CS\x0a\x00ISO_IR 100" + b"\0" * 40
     up = _zip(tmp_path / "job" / "upload.zip", {"IM1": write_xray_dicom(tmp_path / "src" / "IM1", "DX"), junk: header})
     assert intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)["kind"] == "xray_2d"
+
+
+# ================================================================== several images in one ZIP (ANN-67 E11 / ANN-80)
+def _png(value: int) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("L", (16, 12), value).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_multi_two_pngs_in_a_zip_are_refused_with_the_e11_copy(jobs, monkeypatch):
+    """CTO intent: the multi-image refusal works independently of R1 (two images are not re-routed to CT)."""
+    up = _zip(jobs / "t" / "upload.zip", {"a.png": _png(10), "b.png": _png(200)})
+    listing = intake.list_candidates(up, up.parent, 10**9)
+    assert listing["kind"] == "xray" and listing["error"] == intake.XRAY_MULTIPLE
+    with pytest.raises(ValueError, match="^One X-ray at a time for now. Upload the next one after this.$"):
+        intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    assert not (up.parent / "result").exists()
+    monkeypatch.setattr(server, "_run", _MustNotRun())
+    d = _job(jobs, lambda d: _zip(d / "upload.zip", {"a.png": _png(10), "b.png": _png(200)}))
+    server._process(JOB)
+    st = json.loads((d / "status.json").read_text())
+    assert st["state"] == "failed" and st["error_class"] == "input_refused" and st["error"] == intake.XRAY_MULTIPLE
+
+
+def test_multi_dicom_radiograph_and_a_jpeg_follow_ann80(tmp_path):
+    """Reconciled with ANN-80 (decision documented in docs/pr/ann-65-review-fixes-port.md): a PNG / JPEG next to a
+    DICOM radiograph is a CD viewer asset (thumbnail, icon), not a second X-ray. The DICOM is shown, the JPEG is
+    pruned, nothing is refused. The CTO line refused this ZIP as two images; that predates ANN-80 and would
+    refuse every hospital CD that ships thumbnails."""
+    import numpy as np
+    from test_ctapp_xray import display, regions
+
+    up = _zip(tmp_path / "j" / "upload.zip", {"x.dcm": write_xray_dicom(tmp_path / "src" / "x.dcm", "CR"),
+                                             "x.jpg": _thumbnail("JPEG")})
+    listing = intake.list_candidates(up, up.parent, 10**9)
+    assert listing["kind"] == "xray" and listing["error"] is None
+    info = intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
+    assert info["kind"] == "xray_2d" and info["source_format"] == "DICOM" and info["modality"] == "CR"
+    img = display(up.parent)
+    assert img.shape != (32, 32) and np.mean(img[regions()["bone"]]) > 200  # the radiograph, not the thumbnail
+    assert not list(up.parent.rglob("x.jpg"))  # ANN-80 Z4: the ignored JPEG is not kept
+
+
+def test_multi_two_dicom_radiographs_and_a_jpeg_are_refused(tmp_path):
+    """The ANN-80 thumbnail rule never hides a second radiograph: two DICOM X-rays are two images."""
+    members = {f"x{k}.dcm": write_xray_dicom(tmp_path / "src" / f"x{k}.dcm", "DX") for k in (0, 1)}
+    up = _zip(tmp_path / "j" / "upload.zip", {**members, "x.jpg": _thumbnail("JPEG")})
+    assert intake.list_candidates(up, up.parent, 10**9)["error"] == intake.XRAY_MULTIPLE
+    with pytest.raises(ValueError, match="^One X-ray at a time for now"):
+        intake.normalize_upload(up, up.parent, up.parent / "ct.nii.gz", 10**9)
