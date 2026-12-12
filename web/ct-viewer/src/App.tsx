@@ -29,6 +29,7 @@ import OrientationMarkers from './ui/OrientationMarkers'
 import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
 import XrayResult from './xray/XrayResult'
+import XrayFailed, { isXrayJob, XrayOpening } from './xray/XrayFailed'
 
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
@@ -64,6 +65,9 @@ export default function App() {
   // upload results: the job id (when opened from the upload page) and the preview shown until the 3D model is built
   const job = useMemo(() => validJob(new URLSearchParams(location.search).get('job')), [])
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  // the job's first status answer has arrived (or there is no job): until then no frame is shown (an X-ray job
+  // must not flash the CT viewer frame first, Demo 003)
+  const [jobChecked, setJobChecked] = useState(!job)
   // ANN-30: the upload this page shows, for "Delete upload" (from ?job= or a /results/<job>/ address)
   const deleteTarget = useMemo(() => job ?? jobFromBase(base), [job, base])
   const [deletedAt, setDeletedAt] = useState<string | null>(null)
@@ -203,7 +207,10 @@ export default function App() {
       let st: JobStatus | null = null
       if (job) {
         st = await loadJob(job).catch(() => null)
-        if (live) setJobStatus(st)
+        if (live) {
+          setJobStatus(st)
+          setJobChecked(true)
+        }
       }
       let manifestError: unknown = null
       // while a job runs, result/manifest.json may be the mesher's unfinished file: wait for "done"
@@ -588,6 +595,12 @@ export default function App() {
 
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
   if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={onDeleted} />
+  // an X-ray upload: its failure page and its loading state use the X-ray frame, never the CT viewer's (Demo 003)
+  if (job && !manifest && isXrayJob(jobStatus)) {
+    if (jobStatus!.state === 'failed') return <XrayFailed job={job} status={jobStatus!} onDeleted={onDeleted} onRetried={onRetried} />
+    if (!error) return <XrayOpening job={job} onDeleted={onDeleted} />
+  }
+  if (!jobChecked) return <div className="boot" role="status" aria-busy="true" data-testid="job-checking" />
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>

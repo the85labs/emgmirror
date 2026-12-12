@@ -5,6 +5,7 @@ import { emit } from '../lib/events'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
 import { xrayUploadRefusal } from '../xray/uploadChecks'
+import { XRAY_ACCEPT, XRAY_ENTRY } from './xrayEntry'
 
 type Phase =
   | { kind: 'idle' }
@@ -12,7 +13,7 @@ type Phase =
   | { kind: 'uploading'; pct: number }
   | { kind: 'choosing'; job: string; listing: SeriesListing; choice: string; starting: boolean }
   | { kind: 'xray'; file: File }
-  | { kind: 'processing'; job: string; step: string; since: number }
+  | { kind: 'processing'; job: string; step: string; since: number; xray?: boolean }
   | { kind: 'failed'; message: string }
 
 const STEP_LABEL: Record<string, string> = {
@@ -26,6 +27,9 @@ const STEP_LABEL: Record<string, string> = {
 const ORDER = ['reading', 'segmenting', 'building 3D']
 
 const PART = 16 * 1024 * 1024 // the host accepts at most 32 MB per request
+// Demo 003: an X-ray goes up in 1 MB parts, so a slow phone connection or tunnel shows steady progress and a
+// dropped request repeats 1 MB, not the whole photo
+const XRAY_PART = 1024 * 1024
 
 /** Volume formats that carry no modality: the user says whether it is CT or MRI. DICOM reports its own. */
 const VOLUME_FILE = /\.(nii|nii\.gz|nrrd|nhdr|mha|mhd|hdr|img)$/i
@@ -40,6 +44,13 @@ export function isXrayUpload(files: File[], fromFolder: boolean): boolean {
   return !fromFolder && files.length === 1 && XRAY_FILE.test(files[0].name)
 }
 export const XRAY_WARNING = 'X-rays can show names or hospital details inside the image.'
+/** The files of a file input's change event; the input is then cleared, so choosing the same file again (after
+ * "Choose another file") still fires a change event on phones. */
+function takeFiles(e: { target: HTMLInputElement }): File[] {
+  const files = Array.from(e.target.files ?? [])
+  e.target.value = ''
+  return files
+}
 
 async function api(method: string, url: string, body?: Blob): Promise<any> {
   let last: unknown
@@ -135,10 +146,11 @@ async function upload(blob: Blob, name: string, onPct: (p: number) => void, cons
   if (modality) q.set('modality', modality)
   const { job } = await api('POST', `/api/jobs?${q}`)
   emit('upload_started', { job_id: job })
-  const parts = Math.max(1, Math.ceil(blob.size / PART))
+  const size = /^xray\./.test(name) ? XRAY_PART : PART
+  const parts = Math.max(1, Math.ceil(blob.size / size))
   for (let n = 0; n < parts; n++) {
     try {
-      await api('PUT', `/api/jobs/${job}/part?n=${n}`, blob.slice(n * PART, (n + 1) * PART))
+      await api('PUT', `/api/jobs/${job}/part?n=${n}`, blob.slice(n * size, (n + 1) * size))
     } catch (e) {
       // the server already has this part (its reply was lost): carry on
       if (!(e instanceof Error && e.message === `Expected part ${n + 1}.`)) throw e
@@ -169,6 +181,7 @@ export default function UploadHome() {
   const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
+  const xrayRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
@@ -192,7 +205,7 @@ export default function UploadHome() {
       } catch (e) {
         if (!stop) setPhase({ kind: 'failed', message: (e as Error).message })
       }
-    }, 3000)
+    }, phase.xray ? 1000 : 3000) // an X-ray is ready within seconds: do not keep the phone waiting
     return () => {
       stop = true
       clearInterval(t)
@@ -240,7 +253,7 @@ export default function UploadHome() {
         return
       }
       await startJob(job)
-      setPhase({ kind: 'processing', job, step: 'received', since: Date.now() })
+      setPhase({ kind: 'processing', job, step: 'received', since: Date.now(), xray: !!redacted })
     } catch (e) {
       setPhase({ kind: 'failed', message: (e as Error).message })
     }
@@ -276,10 +289,34 @@ export default function UploadHome() {
       <main className="home-main">
         <h1>Upload a CT scan. Get a 3D model.</h1>
         <p className="home-lede">Bones, organs, vessels and muscles are found automatically and shown in 3D, next to the original CT slices.</p>
+        {!busy && !consent && (
+          <p className="home-xray-hint" data-testid="xray-hint">
+            {XRAY_ENTRY.hint}
+          </p>
+        )}
 
-        {!busy && !consent && <ConsentGate onAccept={setConsent} />}
+        {!busy && !consent && (
+          <ConsentGate
+            onAccept={(c) => {
+              setConsent(c)
+              window.scrollTo(0, 0) // the notice is long on a phone: start the upload choices at the top
+            }}
+          />
+        )}
         {!busy && consent && (
-          <>
+          <div className="upload-choices">
+            <section className="xray-entry" aria-labelledby="xray-entry-title" data-testid="xray-entry">
+              <h2 id="xray-entry-title" className="xray-entry-title">
+                {XRAY_ENTRY.title}
+              </h2>
+              <p className="drop-sub">{XRAY_ENTRY.sub}</p>
+              <button className="primary xray-entry-button" onClick={() => xrayRef.current?.click()}>
+                {XRAY_ENTRY.button}
+              </button>
+              <input ref={xrayRef} type="file" hidden accept={XRAY_ACCEPT} data-testid="xray-file" onChange={(e) => void start(takeFiles(e), false)} />
+            </section>
+            <div className="ct-entry">
+            <h2 className="ct-entry-title">{XRAY_ENTRY.ctTitle}</h2>
             <div
               className={`drop ${drag ? 'over' : ''}`}
               onDragOver={(e) => {
@@ -310,9 +347,9 @@ export default function UploadHome() {
                 // @ts-expect-error non-standard but supported by all major browsers
                 webkitdirectory=""
                 multiple
-                onChange={(e) => void start(Array.from(e.target.files ?? []), true)}
+                onChange={(e) => void start(takeFiles(e), true)}
               />
-              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw,.dcm,.png,.jpg,.jpeg" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
+              <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw,.dcm,.png,.jpg,.jpeg" onChange={(e) => void start(takeFiles(e), false)} />
             </div>
             <fieldset className="upload-modality">
               <legend>NIfTI, NRRD or MetaImage scan type:</legend>
@@ -334,7 +371,8 @@ export default function UploadHome() {
               (142 labelled bones from real whole-body CT; reference data, not emgmirror inference; elbow coverage is incomplete in the source scan)
             </p>
             <p className="home-try">Works best with thin-slice CT (1–2 mm). The 3D model shows the body parts the scan covers.</p>
-          </>
+            </div>
+          </div>
         )}
 
         {phase.kind === 'xray' && (

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { XRAY_COPY } from '../src/ui/copy'
 import { NOTICE_VERSION } from '../src/upload/noticeCopy'
 import { acceptNotice } from './helpers'
-import { hook, shot, waitSkeleton } from './xray_helpers'
+import { accentedSides, shot, waitSkeleton } from './xray_helpers'
 
 // ANN-67 end to end, with no stubs: synthetic X-rays (generated here with the Python test helpers, fake header
 // values only) go to the REAL FastAPI server (its own temporary CTAPP_DATA). The viewer reads the body areas from
@@ -133,18 +133,6 @@ async function upload(file: string, name: string): Promise<{ job: string; status
 const intakeOf = (job: string) => JSON.parse(fs.readFileSync(path.join(data, 'jobs', job, 'intake.json'), 'utf8'))
 const open = (page: Page, job: string) => page.goto(`${base}/?result=${encodeURIComponent(`/results/${job}/`)}&job=${job}`)
 
-/** Sides (L / R) of the accented bones from their geometry: patient left is +X of the sacrum. */
-async function accentedSides(page: Page): Promise<string[]> {
-  const ids = await hook<string[]>(page, 'accented')
-  const mid = (await hook<number[]>(page, 'centreOf', 'sacrum'))[0]
-  const out = new Set<string>()
-  for (const id of ids) {
-    const c = await hook<number[]>(page, 'centreOf', id)
-    if (Math.abs(c[0] - mid) > 0.03) out.add(c[0] > mid ? 'L' : 'R')
-  }
-  return [...out].sort()
-}
-
 test('real server: DICOM knee X-ray, confirm form from the server vocabulary, confirm recorded in intake.json', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -216,6 +204,12 @@ for (const [name, file, upName, copy] of [
     await expect(page.getByRole('link', { name: 'Upload another X-ray' })).toBeVisible()
     await expect(page.getByTestId('xray-result')).toHaveCount(0)
     await expect(page.locator('canvas')).toHaveCount(0)
+    // Demo 003: the X-ray failure frame, not the CT viewer's (no CT tabs, no "Measurements are approximate" footer)
+    await expect(page.getByTestId('xray-failed')).toBeVisible()
+    await expect(page.getByTestId('xray-failed')).toContainText(XRAY_COPY.failedTitle)
+    await expect(page.locator('.topbar, footer.notice, [role=tablist]')).toHaveCount(0)
+    await expect(page.getByText(/Measurements are approximate/)).toHaveCount(0)
+    expect(status.kind).toBe('xray')
     await shot(page, `${name}_real_server.png`)
   })
 }

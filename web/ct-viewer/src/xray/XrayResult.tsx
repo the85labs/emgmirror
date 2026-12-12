@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { join, type Manifest } from '../lib/manifest'
-import DeleteJob from '../ui/DeleteJob'
 import { XRAY_COPY as C, XRAY_NOTICE_COPY } from '../ui/copy'
 import { confirmXray, jobOf, orientationRow, physicalAspect, storedConfirms, xrayImage, xrayInfo, type Choice, type Confirmed } from './api'
 import { loadVocabulary, type Vocabulary } from './vocab'
 import XrayConfirm from './XrayConfirm'
 import XrayViewer from './XrayViewer'
+import { XrayFrame } from './XrayFailed'
 import './xray.css'
 
 /**
@@ -15,9 +15,6 @@ import './xray.css'
  * vocabulary the resolver also reads. A reload after Confirm reopens the confirmed view (the manifest keeps it).
  */
 export default function XrayResult({ base, manifest, job, onDeleted }: { base: string; manifest: Manifest; job?: string | null; onDeleted?: (at: string) => void }) {
-  useEffect(() => {
-    document.documentElement.dataset.theme = 'dark'
-  }, [])
   const x = xrayInfo(manifest)
   const image = xrayImage(manifest)
   const imageUrl = join(base, image.file)
@@ -66,13 +63,7 @@ export default function XrayResult({ base, manifest, job, onDeleted }: { base: s
   }
 
   return (
-    <div className="xray-result" data-testid="xray-result">
-      <header>
-        <span className="xray-label">2D X-ray</span>
-        <span className="xray-ruo">For research and education only.</span>
-        {job && onDeleted && <DeleteJob job={job} onDeleted={onDeleted} />}
-      </header>
-      <main id="main">
+    <XrayFrame job={job} onDeleted={onDeleted} testId="xray-result">
         {notices.length > 0 && !confirmed && (
           <ul className="xray-warnings" role="note" aria-label="Notes about this image" data-testid="scan-warnings">
             {notices.map((w) => (
@@ -125,7 +116,6 @@ export default function XrayResult({ base, manifest, job, onDeleted }: { base: s
         <p className="xray-note">
           <a href="/">{C.uploadAnother}</a>
         </p>
-      </main>
-    </div>
+    </XrayFrame>
   )
 }

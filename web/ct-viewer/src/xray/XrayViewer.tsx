@@ -82,6 +82,7 @@ export default function XrayViewer(p: Props) {
 
   return (
     <div className="xv" data-testid="xray-viewer" data-mode={mode}>
+      <div className="xv-top">
       <div className="xv-bar">
         <fieldset className="xv-seg">
           <legend className="sr-only">{C.modeLabel}</legend>
@@ -92,6 +93,9 @@ export default function XrayViewer(p: Props) {
             </label>
           ))}
         </fieldset>
+      </div>
+      {/* display settings: next to the modes on a wide screen, under the 3D view on a phone (xray.css) */}
+      <div className="xv-tools">
         {mode !== 'xray' && (
           <label className="xv-check">
             <input type="checkbox" checked={skeleton} onChange={(e) => setSkeleton(e.target.checked)} data-testid="xray-skeleton-toggle" />
@@ -133,6 +137,7 @@ export default function XrayViewer(p: Props) {
         <button type="button" onClick={() => setAbout(true)} data-testid="xray-about-open">
           {C.about}
         </button>
+      </div>
       </div>
 
       {flipOffer && (
