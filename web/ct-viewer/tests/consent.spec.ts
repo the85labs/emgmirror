@@ -67,7 +67,7 @@ test('N1/N2: the file picker is not in the DOM until both unticked-by-default bo
   await expect(cont(page)).toBeEnabled()
   await page.screenshot({ path: path.join(SHOTS, 'ANN-77_consent.png'), fullPage: true })
   await cont(page).click()
-  await expect(fileInputs(page)).toHaveCount(2)
+  await expect(fileInputs(page)).toHaveCount(3) // CT/MRI folder, CT/MRI file and the X-ray entry (Demo 003)
   await expect(page.getByTestId('consent-gate')).toHaveCount(0)
   expect(uploads).toEqual([])
 })

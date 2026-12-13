@@ -333,7 +333,8 @@ def test_f2_f3_sex_age_birthdate_never_read_or_stored(tmp_path, monkeypatch):
 INTAKE_KEYS = {"adapter", "kind", "source_format", "package_format", "modality", "modality_source", "sop_class",
                "frames", "intensity_units", "xray", "display", "warnings", "is_photo", "resolved", "notices",
                "privacy", "selection", "modality_hint_ignored", "xray_confirmed", "xray_confirm_history"}
-XRAY_KEYS = {"modality", "BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality", "PixelSpacing",
+XRAY_KEYS = {"modality", "BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality", "unrecognised",
+             "PixelSpacing",
              "ImagerPixelSpacing", "PatientOrientation", "rows", "columns"}
 
 

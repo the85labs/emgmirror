@@ -479,3 +479,24 @@ dialog.confirm-delete .job-actions { justify-content: flex-end; }
 .deleted-notice { max-width: 560px; margin: 15vh auto 0; padding: 0 16px; color: var(--text); }
 .deleted-notice h1 { font-size: 24px; margin-bottom: 8px; }
 .deleted-notice .button-link { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 12px; min-height: 32px; text-decoration: none; }
+
+/* ---------------------------------------------------------------- Demo 003: X-ray entry and phone layout */
+.home-xray-hint { margin: 0; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(126, 176, 255, 0.5); color: #dbe7fb; font-size: 15px; max-width: 56ch; }
+.upload-choices { width: 100%; display: flex; flex-direction: column; gap: 18px; }
+.xray-entry { width: 100%; border-radius: 18px; padding: 22px 20px; background: rgba(126, 176, 255, 0.08); border: 1px solid rgba(126, 176, 255, 0.45); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.xray-entry-title, .ct-entry-title { margin: 0; font-size: 20px; font-weight: 750; color: #f2f6fc; }
+.home button.xray-entry-button { min-height: 52px; min-width: min(280px, 100%); font-size: 17px; }
+.ct-entry { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.ct-entry .drop { margin-top: 0; }
+.boot { min-height: 100%; background: #05080d; }
+.deleted-notice .button-link, .job-actions .button-link { min-height: 44px; }
+/* phones: the X-ray path first, everything a thumb can hit at least 44 px tall, no sideways scrolling */
+@media (max-width: 760px) {
+  .home-main { padding-top: 3vh; gap: 14px; }
+  .home h1 { font-size: 26px; }
+  .xray-entry { order: -1; }
+  .drop { padding: 24px 14px; }
+  .home .drop-actions button { flex: 1 1 100%; }
+  .home .redact-tools button { flex: 1 1 calc(50% - 10px); }
+  dialog.confirm-delete .job-actions button { min-height: 44px; flex: 1 1 auto; }
+}

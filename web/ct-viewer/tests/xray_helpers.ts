@@ -204,6 +204,18 @@ export function hook<T>(page: Page, name: string, ...args: unknown[]): Promise<T
   }, [name, args] as const)
 }
 
+/** B5 guardrail from geometry: the sides (L / R) of the accented bones; patient left is +X of the sacrum. */
+export async function accentedSides(page: Page): Promise<string[]> {
+  const ids = await hook<string[]>(page, 'accented')
+  const mid = (await hook<number[]>(page, 'centreOf', 'sacrum'))[0]
+  const out = new Set<string>()
+  for (const id of ids) {
+    const c = await hook<number[]>(page, 'centreOf', id)
+    if (Math.abs(c[0] - mid) > 0.03) out.add(c[0] > mid ? 'L' : 'R')
+  }
+  return [...out].sort()
+}
+
 export async function setMode(page: Page, mode: 'On body' | 'Side by side' | 'X-ray only') {
   await page.getByRole('radio', { name: mode }).check({ force: true })
 }

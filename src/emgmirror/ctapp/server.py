@@ -13,8 +13,10 @@ the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 Access (ANN-30, ``auth``): every job route (``/api/jobs...``) and every result file (``/results/{job}/...``)
 needs a signed-in user, asserted by the authenticating reverse proxy the server must sit behind; without one the
 answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
-runs without the proxy as a fixed local user and only on localhost. Job API responses are ``Cache-Control: no-store``;
-result files are cached privately by content hash (DW-2, ``http_cache``).
+runs without the proxy as a fixed local user and only on localhost (the socket address, not the ``Host`` header);
+requests a local tunnel relays (forwarding headers) need ``CTAPP_DEV_TUNNEL=1`` as well (Demo 003, ``auth``).
+Job API responses are ``Cache-Control: no-store``; result files are cached privately by content hash (DW-2,
+``http_cache``).
 
 Deletion and retention (ANN-30): ``DELETE /api/jobs/{job}`` removes the whole job folder of any kind (stopping
 its worker first) and returns the deletion time. A background sweeper (every ``CTAPP_SWEEP_INTERVAL_S``, default
@@ -89,6 +91,7 @@ work: "queue.Queue[str]" = queue.Queue()
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
     _refuse_dev_on_public_host()
+    _warn_dev_tunnel()
     yield
 
 
@@ -388,19 +391,49 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
 def _finish_xray(job: str, d: Path, t0: float) -> None:
     """Finish an X-ray job (ANN-65): write the ``xray_2d`` manifest next to ``result/xray.png``, then remove the
     original upload and its extracted copy, which may hold identifying DICOM tags or image metadata. Only the
-    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job keeps its upload for retry, under
-    the usual retention policy."""
+    display PNG and the allowlisted ``intake.json`` stay. A failed X-ray job loses its upload at once too
+    (:func:`_discard_failed_xray`)."""
     from emgmirror.ctapp.modality import write_xray_result
 
     write_xray_result(job, d)
+    _discard_xray_upload(d)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
+
+
+def _discard_xray_upload(d: Path) -> None:
+    """Remove an X-ray job's original upload and its extracted copy (they may hold identifying tags or metadata)."""
     for up in d.glob("upload.*"):
         up.unlink(missing_ok=True)
     shutil.rmtree(d / "input_package", ignore_errors=True)
     for stale in ("input_package.json", SERIES_FILE):
         (d / stale).unlink(missing_ok=True)
-    _status(d, state="done", step="done", seconds=round(time.time() - t0))
-    _log(job, f"done (x-ray image) in {time.time() - t0:.1f}s")
-    # no warm-up: one small PNG is hashed on its first request, and the folder keeps only the allowlisted files
+
+
+XRAY_FAILED_ACTION = "Upload the X-ray again."
+
+
+def _discard_failed_xray(job: str, d: Path) -> bool:
+    """After any failure of an X-ray job, delete the raw upload, its extracted package and any partial result now,
+    instead of at the retention sweep (review finding R5). The job is marked ``retryable: false`` (the retry
+    endpoint refuses it); ``status.json``, the job log line and the audit entry stay, and the job can still be
+    deleted (ANN-30). CT / MR jobs keep their upload for retry, as before. Returns True for an X-ray job."""
+    from emgmirror.ctapp.intake import is_xray_upload
+
+    up = next(d.glob("upload.*"), None)
+    try:
+        hint = json.loads((d / "status.json").read_text()).get("modality_hint")
+        xray = up is not None and is_xray_upload(up, d, hint)
+    except Exception:  # noqa: BLE001 - the clean-up never hides the original failure
+        xray = False
+    if not xray:
+        return False
+    _discard_xray_upload(d)
+    shutil.rmtree(d / "result", ignore_errors=True)
+    _status(d, retryable=False, action=XRAY_FAILED_ACTION, upload_deleted=True)
+    _audit("system", job, "failed-xray-delete")
+    _log(job, "x-ray upload deleted after failure")
+    return True
 
 
 def _write_json(f: Path, doc: dict) -> None:
@@ -794,8 +827,26 @@ def _process_job(job: str) -> None:
         from emgmirror.ctapp.failures import classify_exception
 
         failure = classify_exception(e, job)
-        _status(d, state="failed", **failure.status())
+        # an X-ray refused before routing still opens on the X-ray failure page, not in the CT viewer frame
+        kind = {"kind": "xray"} if _xray_failure(d, failure.message) else {}
+        _status(d, state="failed", **failure.status(), **kind)
         _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
+        _discard_failed_xray(job, d)
+
+
+IMAGE_UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".heic", ".heif")
+
+
+def _xray_failure(d: Path, message: str) -> bool:
+    """A failed job is an X-ray when the upload was a PNG / JPEG / HEIC photo, or intake refused it with one of
+    its X-ray messages (a CT slice or a ZIP of several photos sent as an X-ray, an unreadable X-ray DICOM)."""
+    from emgmirror.ctapp import intake, modality
+
+    if any(up.name.lower().endswith(IMAGE_UPLOAD_SUFFIXES) for up in d.glob("upload.*")):
+        return True
+    known = {intake.XRAY_UNREADABLE, intake.XRAY_VOLUME_SLICE, intake.XRAY_MULTIPLE, intake.XRAY_NO_IMAGE,
+             intake.XRAY_HEIC, modality.XRAY_MESSAGE, modality.XRAY_VOLUME_MESSAGE}
+    return message in known or message.startswith("The image is too large")
 
 
 def _finish_ct(job: str, d: Path, ct: Path, seg: Path, t0: float) -> None:
@@ -942,6 +993,9 @@ async def access_control(request: Request, call_next):
         return response
     if auth.dev_mode() and not auth.serving_on_loopback(request.scope):
         return JSONResponse({"detail": "Development mode serves localhost only."}, 403, headers=_NO_STORE)
+    if auth.dev_mode() and auth.forwarded(request.headers) and not auth.dev_tunnel():
+        # relayed from another machine (e.g. a Cloudflare tunnel): only with the explicit demo opt-in
+        return JSONResponse({"detail": DEV_TUNNEL_REFUSED}, 403, headers=_NO_STORE)
     user = auth.identity(request.headers)
     if user is None:
         return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
@@ -974,6 +1028,10 @@ def _cacheable_result(path: str, response) -> bool:
 def _warm_file_versions(res: Path) -> None:
     """Hash the result files and make their gzip copies now, in the worker (``http_cache.warm``)."""
     http_cache.warm(res, res.parent / http_cache.CACHE_DIR)
+
+
+DEV_TUNNEL_REFUSED = ("Development mode serves this computer only. To run a supervised demo through a tunnel, "
+                      "restart the server with CTAPP_DEV_TUNNEL=1 as well.")
 
 
 def _owner(request: Request) -> str:
@@ -1130,6 +1188,8 @@ def retry_job(job: str):
     st = json.loads((d / "status.json").read_text())
     if st.get("state") != "failed":
         raise HTTPException(409, "Only a failed job can be retried.")
+    if st.get("upload_deleted"):  # R5: a failed X-ray job's upload is deleted at once
+        raise HTTPException(409, "The upload was deleted after the failure. Upload the X-ray again.")
     if st.get("retryable") is False:
         raise HTTPException(409, "This scan was refused; retrying gives the same answer. Upload a different series.")
     retries = int(st.get("retries", 0))
@@ -1305,11 +1365,24 @@ def _refuse_dev_on_public_host() -> None:
         auth.check_bind_host(host)
 
 
+_TUNNEL_WARNED = {"done": False}
+
+
+def _warn_dev_tunnel() -> None:
+    """Print the ``CTAPP_DEV_TUNNEL=1`` banner (once per process) to stderr and stdout."""
+    banner = auth.startup_warning()
+    if banner and not _TUNNEL_WARNED["done"]:
+        _TUNNEL_WARNED["done"] = True
+        print(banner, file=sys.stderr, flush=True)
+        print(f"[ctapp] {auth.TUNNEL_WARNING}", flush=True)
+
+
 def main() -> None:
     import uvicorn
 
     host = os.environ.get("HOST", "127.0.0.1" if auth.dev_mode() else "0.0.0.0")
     auth.check_bind_host(host)
+    _warn_dev_tunnel()
     uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8080")))
 
 
