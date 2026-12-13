@@ -204,6 +204,8 @@ export interface JobStatus {
   preview?: { ready: boolean; file: string; url: string; seconds?: number }
   /** CPU draft bones (ANN-73): `file` is relative to the result folder, e.g. `draft/manifest.json`. */
   draft?: { ready: boolean; file?: string; url?: string; seconds?: number; error_class?: ErrorClass }
+  /** what intake found: "CT", "MR" or "xray"; a refused X-ray (photo, X-ray DICOM) is also marked "xray" */
+  kind?: string
 }
 
 /** One structure as the viewer uses it. */

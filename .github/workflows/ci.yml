@@ -40,7 +40,8 @@ jobs:
           tests/test_ctapp_version.py tests/test_ctapp_access.py
           tests/test_ctapp_delete.py tests/test_ctapp_consent.py
           tests/test_ui_copy_lint.py tests/test_notice_copy_lint.py
-          tests/test_lint_xray_copy.py -q
+          tests/test_lint_xray_copy.py tests/test_ctapp_tunnel.py
+          tests/test_ctapp_xray_failed_kind.py -q
 
       # ANN-67 D5: X-ray-mode copy must not use diagnostic or measurement words (rules in the script)
       - name: X-ray copy lint
@@ -73,7 +74,7 @@ jobs:
 
       - name: Install upload server dependencies
         working-directory: .
-        run: python -m pip install -e .
+        run: python -m pip install -e ".[dev]"
 
       - name: Install dependencies
         run: npm ci

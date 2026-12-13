@@ -43,6 +43,9 @@ async function refusedJob(page: Page, message: string) {
   await expect(panel.getByRole('link', { name: 'Upload another X-ray' })).toBeVisible()
   await expect(page.getByTestId('xray-result')).toHaveCount(0)
   await expect(page.getByTestId('xray-canvas')).toHaveCount(0)
+  // Demo 003: shown in the X-ray frame, never in the CT viewer's
+  await expect(page.getByTestId('xray-failed')).toBeVisible()
+  await expect(page.locator('.topbar, footer.notice')).toHaveCount(0)
 }
 
 async function chooseFiles(page: Page, files: { name: string; mimeType: string; buffer: Buffer }[]) {

@@ -752,7 +752,25 @@ def _file_kind(path: Path) -> str | None:
         return "dicom"
     if head[4:8] == b"ftyp" and head[8:12] in _HEIF_BRANDS:
         return "heic"
+    if _raw_dicom(head):
+        return "dicom_raw"
     return None
+
+
+# Value representations (PS3.5 6.2), to recognise an explicit-VR data element at the start of a file.
+_VRS = frozenset(b"AE AS AT CS DA DS DT FL FD IS LO LT OB OD OF OL OV OW PN SH SL SQ SS ST SV TM UC UI UL UN UR US "
+                 b"UT UV".split())
+
+
+def _raw_dicom(head: bytes) -> bool:
+    """DICOM written without the 128-byte preamble and ``DICM`` marker (some old exporters and CD writers): the
+    file starts with a File Meta (0002,xxxx) or Identifying (0008,xxxx) element, little endian, explicit VR or
+    implicit VR with a short length. Such files are never decoded as X-rays (review finding R1)."""
+    if len(head) < 8 or head[0:2] not in (b"\x02\x00", b"\x08\x00"):
+        return False
+    if head[4:6] in _VRS:
+        return True
+    return int.from_bytes(head[4:8], "little") < 4096
 
 
 @contextlib.contextmanager
@@ -815,13 +833,23 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
     HTML, executables, nested archives, DICOMDIR, presentation states and reports. When the package holds a
     DICOM radiograph, PNG / JPEG files are ignored too: on a CD they are viewer icons and thumbnails, not the
     X-ray. HEIC photos count as images (kind ``"heic"``) so the handler can refuse them plainly.
+
+    Review finding R1: DICOM written without the preamble (``"dicom_raw"``) is never ignored as junk. It makes
+    the package not X-ray-only, so it goes to the existing CT / MR adapters, which load or refuse it as before;
+    otherwise CT slices without a preamble plus a thumbnail PNG / JPEG were shown as an "X-ray" (the thumbnail).
+    Operating-system metadata (``__MACOSX``, ``._*``, ``.DS_Store``, ``Thumbs.db``, ``desktop.ini``) is skipped
+    unread, since an AppleDouble ``._`` file can start with a copy of a DICOM header.
     """
     if not paths or _volume_candidates(paths):
         return None
     dicoms: List[Tuple[Path, str]] = []
     bitmaps: List[Tuple[Path, str]] = []
     for path in sorted(paths):
+        if _is_os_metadata(path):
+            continue
         kind = _file_kind(path)
+        if kind == "dicom_raw":
+            return None
         if kind is None:
             continue
         if kind == "dicom":
@@ -834,6 +862,15 @@ def _xray_images(paths: List[Path]) -> List[Tuple[Path, str]] | None:
         else:
             bitmaps.append((path, kind))
     return (dicoms or bitmaps) or None
+
+
+_OS_METADATA_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def _is_os_metadata(path: Path) -> bool:
+    """Files that archivers and file browsers add on their own (never an image a user meant to upload)."""
+    return ("__MACOSX" in path.parts or path.name.startswith("._")
+            or path.name.lower() in _OS_METADATA_NAMES)
 
 
 def _prune_xray_package(job_dir: Path, root: Path, extracted: List[Path], images: List[Tuple[Path, str]]) -> None:
@@ -881,6 +918,51 @@ def _code_string(value) -> str | None:
             return None
     text = str(value).strip().upper()
     return text if _CS.fullmatch(text) else None
+
+
+_PHOTOMETRIC_TERMS = frozenset({"MONOCHROME1", "MONOCHROME2", "RGB", "PALETTE COLOR", "YBR_FULL", "YBR_FULL_422",
+                                "YBR_PARTIAL_420", "YBR_ICT", "YBR_RCT"})
+_LUT_SHAPE_TERMS = frozenset({"IDENTITY", "INVERSE"})
+_INTENT_TERMS = frozenset({"FOR PRESENTATION", "FOR PROCESSING"})
+# Enumerated values per tag (PS3.3 C.7.6.2 ImageLaterality, C.7.3.1 Laterality).
+_LATERALITY_VALUES = {"ImageLaterality": ("R", "L", "U", "B"), "Laterality": ("R", "L")}
+_VOCABULARY_TAGS = ("BodyPartExamined", "ViewPosition", "ImageLaterality", "Laterality")
+# In-memory stand-in passed to the resolver for a value that is present but not a vocabulary term, so its
+# reasons say "not recognised" instead of "missing". Never stored: intake.json keeps ``None`` (review finding R2).
+_UNRECOGNISED = "UNRECOGNISED"
+
+
+def _enumerated(value, allowed: frozenset) -> str | None:
+    """A code string only when it is one of the tag's enumerated / defined terms; ``None`` otherwise."""
+    text = _code_string(value)
+    return text if text in allowed else None
+
+
+def _first_value(value):
+    if value is not None and not isinstance(value, (str, bytes)) and hasattr(value, "__len__"):
+        return value[0] if len(value) else None
+    return value
+
+
+def _vocabulary_fields(ds) -> Tuple[dict, dict]:
+    """BodyPartExamined, ViewPosition and the two laterality tags, checked against the ANN-66 vocabulary.
+
+    Privacy (review finding R2): a value is stored only as its vocabulary term (``xray_regions.known_*``); a value
+    that is present but not a known term is stored as ``None`` and flagged under ``unrecognised``. The raw tag
+    value never reaches ``intake.json`` or the manifest, so a name typed into one of these tags ("RAVI KUMAR")
+    is dropped, even when it would pass a code-string check. Returns ``(stored fields, raw values in memory)``.
+    """
+    from emgmirror.ctapp import xray_regions
+
+    raw = {k: _first_value(ds.get(k)) for k in _VOCABULARY_TAGS}
+    out: dict = {"BodyPartExamined": xray_regions.known_body_part(raw["BodyPartExamined"]),
+                 "ViewPosition": xray_regions.known_view_position(raw["ViewPosition"])}
+    for key, allowed in _LATERALITY_VALUES.items():
+        side = xray_regions.known_laterality(raw[key])
+        out[key] = side if side in allowed else None
+    out["unrecognised"] = {k: True for k in _VOCABULARY_TAGS
+                           if out[k] is None and str(raw[k] if raw[k] is not None else "").strip()}
+    return out, raw
 
 
 def _spacing(ds, keyword: str) -> List[float] | None:
@@ -1006,8 +1088,8 @@ def _decode_dicom(path: Path) -> dict:
     if frames > 1:
         arr = arr[0]
         warnings.append(XRAY_MULTIFRAME_WARNING)
-    photometric = _code_string(ds.get("PhotometricInterpretation"))
-    shape = _code_string(ds.get("PresentationLUTShape"))
+    photometric = _enumerated(ds.get("PhotometricInterpretation"), _PHOTOMETRIC_TERMS)
+    shape = _enumerated(ds.get("PresentationLUTShape"), _LUT_SHAPE_TERMS)
     samples = int(ds.get("SamplesPerPixel", 1) or 1)
     inverted = False
     if samples > 1 or arr.ndim == 3:
@@ -1025,31 +1107,31 @@ def _decode_dicom(path: Path) -> dict:
             unit = 1.0 - unit
         inversion = ("inverted once after windowing (MONOCHROME1 / Presentation LUT Shape INVERSE)" if inverted
                      else "not inverted (MONOCHROME2)")
-    intent = _code_string(ds.get("PresentationIntentType"))
+    intent = _enumerated(ds.get("PresentationIntentType"), _INTENT_TERMS)
     if intent == "FOR PROCESSING" or sop == "1.2.840.10008.5.1.4.1.1.1.1.1":
         warnings.append(XRAY_FOR_PROCESSING_WARNING)
     if _code_string(ds.get("BurnedInAnnotation")) != "NO":
         warnings.append(XRAY_BURNED_IN_WARNING)
-    image_laterality = _code_string(ds.get("ImageLaterality"))
-    laterality = _code_string(ds.get("Laterality"))
+    vocab, raw = _vocabulary_fields(ds)
     xray = {
         "modality": modality,
-        "BodyPartExamined": _code_string(ds.get("BodyPartExamined")),
-        "ViewPosition": _code_string(ds.get("ViewPosition")),
-        "ImageLaterality": image_laterality if image_laterality in ("R", "L", "U", "B") else None,
-        "Laterality": laterality if laterality in ("R", "L") else None,
+        **vocab,
         "PixelSpacing": _spacing(ds, "PixelSpacing"),
         "ImagerPixelSpacing": _spacing(ds, "ImagerPixelSpacing"),
         "PatientOrientation": _patient_orientation(ds.get("PatientOrientation")),
     }
-    # Input of xray_regions.resolve: the sanitised tags above, region codes, and free text that only feeds the
-    # resolver's ``suggested`` ids. Held in memory; never written (see _handler_xray).
+    # Input of xray_regions.resolve: the vocabulary terms above (or a stand-in for an unrecognised value), region
+    # codes, and free text that only feeds the resolver's ``suggested`` ids: the descriptions and an unrecognised
+    # BodyPartExamined. Held in memory; never written (see _handler_xray). Reasons never quote it (R4).
+    from emgmirror.ctapp import xray_regions
+
     resolve_input = {
-        "BodyPartExamined": xray["BodyPartExamined"], "ViewPosition": xray["ViewPosition"],
-        "ImageLaterality": xray["ImageLaterality"], "Laterality": xray["Laterality"],
+        **{k: _UNRECOGNISED if k in vocab["unrecognised"] else vocab[k] for k in _VOCABULARY_TAGS},
         "AnatomicRegionSequence": _region_codes(ds.get("AnatomicRegionSequence")),
         **{k: str(ds.get(k)) for k in XRAY_SUGGESTION_TAGS if isinstance(ds.get(k), str)},
     }
+    if "BodyPartExamined" in vocab["unrecognised"] and isinstance(raw["BodyPartExamined"], str):
+        resolve_input[xray_regions.UNRECOGNISED_BODY_PART_TEXT] = raw["BodyPartExamined"]
     display = {
         "photometric_interpretation": photometric,
         "presentation_lut_shape": shape,
@@ -1123,7 +1205,7 @@ def _xray_from_bitmap(path: Path, kind: str) -> dict:
     display = {"photometric_interpretation": None, "presentation_lut_shape": None, "presentation_intent": None,
                "window": window, "inverted": False, "inversion": "not inverted (PNG/JPEG are shown as stored)"}
     xray = {"modality": "XR", "BodyPartExamined": None, "ViewPosition": None, "ImageLaterality": None,
-            "Laterality": None, "PixelSpacing": None, "ImagerPixelSpacing": None, "PatientOrientation": None}
+            "Laterality": None, "unrecognised": {}, "PixelSpacing": None, "ImagerPixelSpacing": None, "PatientOrientation": None}
     return {"unit": unit, "xray": xray, "display": display, "warnings": [XRAY_BURNED_IN_WARNING],
             "source_format": kind.upper(), "modality_source": "PNG/JPEG image (no modality recorded; shown as XR)",
             "sop_class": None, "frames": 1, "resolve_input": {}, "is_photo": True}
@@ -1157,6 +1239,38 @@ def _matcher_xray(upload: Path, extracted: List[Path], package_root: Path) -> bo
     return suffix == ".zip" and _xray_images(extracted) is not None
 
 
+def is_xray_upload(upload: Path, job_dir: Path, modality_hint: str | None = None) -> bool:
+    """Whether a failed job's upload is (or was being handled as) an X-ray (review finding R5).
+
+    Used after a failure, so it never extracts or decodes anything: a single ``.dcm`` / PNG / JPEG / HEIC file
+    counts by its type (the X-ray adapter takes every such upload); a job whose intake record says ``xray_2d``
+    counts; a ZIP counts when its extraction index lists an X-ray-only package, or lists nothing at all after
+    the X-ray adapter pruned it (ANN-80 Z3, an X-ray modality hint). CT / MR jobs never count."""
+    from emgmirror.ctapp import modality as modality_mod
+
+    suffix = upload_suffix(upload.name)
+    if suffix in XRAY_SUFFIXES or suffix in HEIC_SUFFIXES:
+        return True
+    record = job_dir / "intake.json"
+    try:
+        if record.is_file() and json.loads(record.read_text(encoding="utf-8")).get("kind") == XRAY_KIND:
+            return True
+    except (OSError, ValueError):
+        pass
+    index = job_dir / PACKAGE_INDEX
+    if suffix != ".zip" or not index.is_file():
+        return False
+    try:
+        rel = json.loads(index.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not rel:
+        return modality_mod.normalize_modality(modality_hint, default=None) in modality_mod.XRAY_MODALITIES
+    root = job_dir / PACKAGE_DIR
+    paths = [root.joinpath(*PurePosixPath(r).parts) for r in rel]
+    return all(p.is_file() for p in paths) and _xray_images(paths) is not None
+
+
 def _handler_xray(
     upload: Path,
     extracted: List[Path],
@@ -1182,7 +1296,7 @@ def _handler_xray(
         package = "ZIP"
     else:
         source, kind = upload, _file_kind(upload)
-        if kind is None:
+        if kind in (None, "dicom_raw"):  # a single DICOM file without a preamble stays unreadable, as before
             raise ValueError(XRAY_HEIC if upload_suffix(upload.name) in HEIC_SUFFIXES else XRAY_UNREADABLE)
     if kind == "heic":
         raise ValueError(XRAY_HEIC)
@@ -1229,8 +1343,12 @@ def _handler_xray(
         "privacy": {
             "allowlist": "only the listed display and acquisition attributes are read from the file",
             "attributes_read": list(XRAY_TAG_ALLOWLIST) if kind == "dicom" else [],
-            "free_text": ("series description and protocol name are read in memory only to suggest a body area; "
-                          "the text is not stored") if kind == "dicom" else None,
+            "free_text": ("series description, protocol name and a body part value that is not a known term are "
+                          "read in memory only to suggest a body area; the text is not stored") if kind == "dicom"
+                         else None,
+            "vocabulary_checked": ("body part, view and laterality are stored only as known terms; an unknown "
+                                   "value is stored as null and listed under xray.unrecognised")
+                                  if kind == "dicom" else None,
             "image_metadata_stripped": True,
             "burned_in_text_removed": False,
         },

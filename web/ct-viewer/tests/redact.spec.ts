@@ -442,7 +442,7 @@ test('keyboard only: add, move, resize and delete boxes, then upload', async ({ 
   await page.keyboard.press('Enter')
   await expect(page.getByText('Drop the scan here')).toBeVisible()
   // the operating system's file dialog is outside the page: hand the file to the input directly (no pointer used)
-  await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles({ name: 'k.png', mimeType: 'image/png', buffer: png })
+  await page.locator('input[type=file][multiple]:not([webkitdirectory])').setInputFiles({ name: 'k.png', mimeType: 'image/png', buffer: png })
   await expect(page.getByTestId('redact-step')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Upload this X-ray' })).toBeDisabled()
 

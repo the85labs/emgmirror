@@ -18,7 +18,16 @@ Production (the default)
 
 Development (``CTAPP_DEV=1`` only)
     Requests without a proxy header act as a fixed local user (``DEV_USER``). In this mode the server refuses to
-    bind to, or serve on, anything but a loopback address (``check_bind_host``, ``serving_on_loopback``).
+    bind to, or serve on, anything but a loopback address (``check_bind_host``, ``serving_on_loopback``). The
+    check reads the address the connection was accepted on (the socket), never the ``Host`` header.
+
+    A request that a local forwarder relayed from elsewhere (it carries ``CF-Connecting-IP``, ``CF-Ray``,
+    ``X-Forwarded-For``, ``X-Forwarded-Host``, ``Forwarded`` or ``X-Real-IP``, see ``FORWARD_HEADERS``) also
+    arrives on the loopback socket, but it comes from another machine. Dev mode refuses it (403) unless
+    ``CTAPP_DEV_TUNNEL=1`` is set too (``dev_tunnel``): the Demo 003 opt-in for a Cloudflare quick tunnel
+    (``cloudflared tunnel --url http://localhost:PORT``, see ``docs/ct_platform/DEMO_003_RUNBOOK.md``). With it,
+    anyone who has the tunnel address acts as the one dev user, so the server prints a warning at startup.
+    ``CTAPP_DEV_TUNNEL`` has no effect without ``CTAPP_DEV=1``; production sign-in never reads it.
 
 Each job stores ``owner_id``, a salted hash of the identity (``owner_id()``), never the e-mail address itself.
 ``CTAPP_OWNER_SALT`` sets the salt (keep it stable: changing it orphans existing jobs).
@@ -48,6 +57,35 @@ _LOOPBACK_NAMES = {"localhost", "testserver"}
 def dev_mode() -> bool:
     """True only with an explicit ``CTAPP_DEV=1`` (read per call, so tests and operators can switch it)."""
     return os.environ.get("CTAPP_DEV", "") == "1"
+
+
+# Headers a forwarder adds when it relays a request from another machine (Cloudflare Tunnel, nginx, ...).
+FORWARD_HEADERS = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip")
+
+
+def dev_tunnel() -> bool:
+    """``CTAPP_DEV=1`` and ``CTAPP_DEV_TUNNEL=1``: dev mode also serves requests a local tunnel relays (Demo 003)."""
+    return dev_mode() and os.environ.get("CTAPP_DEV_TUNNEL", "") == "1"
+
+
+def forwarded(headers) -> bool:
+    """The request was relayed by a forwarder (it names another client or host)."""
+    return any(headers.get(h) for h in FORWARD_HEADERS)
+
+
+TUNNEL_WARNING = (
+    "WARNING: CTAPP_DEV=1 with CTAPP_DEV_TUNNEL=1. There is NO sign-in: anyone who has the tunnel address can "
+    "upload and act as the one development user. Use this only for a supervised demo, keep the address private, "
+    "delete the demo uploads afterwards and stop the tunnel when the demo ends."
+)
+
+
+def startup_warning() -> str | None:
+    """The loud startup banner for the tunnel opt-in (``None`` when it is not on)."""
+    if not dev_tunnel():
+        return None
+    bar = "!" * 100
+    return f"{bar}\n{TUNNEL_WARNING}\n{bar}"
 
 
 def _identity_from_headers(headers) -> str | None:
@@ -122,7 +160,10 @@ def check_bind_host(host: str) -> None:
 
 
 def serving_on_loopback(scope) -> bool:
-    """The address this connection was accepted on is loopback (guards dev mode when started by plain uvicorn)."""
+    """The address this connection was accepted on is loopback (guards dev mode when started by plain uvicorn).
+
+    ``scope["server"]`` is the socket's local address under uvicorn; the ``Host`` header plays no part (a tunnel
+    sends ``Host: <name>.trycloudflare.com`` to ``127.0.0.1``)."""
     server = scope.get("server")
     if not server:
         return False
