@@ -61,7 +61,10 @@ DATA = Path(os.environ.get("CTAPP_DATA", "/tmp/ctapp"))
 WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "web" / "ct-viewer" / "dist"))
 MAX_UPLOAD = int(os.environ.get("CTAPP_MAX_UPLOAD_MB", "1500")) * 1024 * 1024
 FAST = os.environ.get("CTAPP_FAST", "0") == "1"
-DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
+# "auto" (default): CUDA GPU when torch sees one, else CPU (ANN-91). Resolved once at start-up so the draft
+# decision below and the ctseg command agree.
+from emgmirror.ctseg.hw import resolve_device as _resolve_device  # noqa: E402
+DEVICE = _resolve_device(os.environ.get("CTAPP_DEVICE", "auto"))
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
 ENABLE_MOOSE = os.environ.get("CTAPP_ENABLE_MOOSE", "1").lower() not in {"0", "false", "no"}
 # ANN-73: on CPU, a coarse bone model (TotalSegmentator ``total`` 3 mm) is published first so the user is not

@@ -264,12 +264,13 @@ def _env() -> dict:
 
 
 VARIANT_ARGS = {
-    "draft": ["--profile", "standard", "--fast", "--tasks", "", "--no-moose", "--device", "cpu"],
-    "full": ["--profile", "skeletal", "--device", "cpu"],
+    "draft": ["--profile", "standard", "--fast", "--tasks", "", "--no-moose"],
+    "full": ["--profile", "skeletal"],
 }
 
 
-def run_case(scratch: Path, case: str, variant: str) -> dict:
+def run_case(scratch: Path, case: str, variant: str, device: str = "auto") -> dict:
+    """``device``: ``auto`` (CUDA when available, else CPU), ``cpu`` or ``gpu``; passed to ``ctseg run --device``."""
     s = resolve_case(case)["subject"]
     d = case_dir(scratch, s)
     out = d / variant
@@ -279,7 +280,7 @@ def run_case(scratch: Path, case: str, variant: str) -> dict:
     t = time.perf_counter()
     with open(out / "seg.log", "w") as log:
         r = subprocess.run([sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(d / "ct.nii.gz"),
-                            "--out", str(seg), *VARIANT_ARGS[variant]], env=_env(), stdout=log,
+                            "--out", str(seg), *VARIANT_ARGS[variant], "--device", device], env=_env(), stdout=log,
                            stderr=subprocess.STDOUT, check=False)
     timing["segment_s"] = time.perf_counter() - t
     if r.returncode != 0:
@@ -298,6 +299,7 @@ def run_case(scratch: Path, case: str, variant: str) -> dict:
     except (OSError, ValueError, KeyError):
         pass
     timing["seg_model_runs"] = _model_runs(seg)
+    timing["device"] = device
     (out / "timing.json").write_text(json.dumps(timing, indent=1, default=float))
     print(f"{s} {variant}: segment {timing['segment_s']:.0f} s, mesh {timing['mesh_s']:.0f} s", flush=True)
     return timing
@@ -602,6 +604,8 @@ def main(argv=None) -> int:
     ap.add_argument("cases", nargs="*")
     ap.add_argument("--variant", choices=tuple(VARIANT_ARGS), default="draft")
     ap.add_argument("--no-mesh-score", action="store_true")
+    ap.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto",
+                    help="segmentation device for `run` (auto: CUDA when available, else CPU)")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--md", type=Path)
     a = ap.parse_args(argv)
@@ -609,7 +613,7 @@ def main(argv=None) -> int:
         fetch(a.scratch, a.cases)
     elif a.cmd == "run":
         for c in a.cases:
-            run_case(a.scratch, c, a.variant)
+            run_case(a.scratch, c, a.variant, a.device)
     elif a.cmd == "score":
         for c in a.cases:
             score_case(a.scratch, c, a.variant, not a.no_mesh_score)

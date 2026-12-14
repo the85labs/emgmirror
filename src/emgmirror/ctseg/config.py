@@ -34,7 +34,7 @@ class SegConfig:
     build: str = "research"  # "research" | "device" (REGULATORY_PATH.md section 4)
     profile: str | None = None  # default: "standard" (research), "minimal" (device)
     fast: bool = False
-    device: str = "cpu"  # "cpu" | "gpu" | "mps"
+    device: str | None = None  # "auto" | "cpu" | "gpu" | "mps"; default "auto" (research), "cpu" (device build)
     modality: str = "auto"  # "auto" | "ct" | "mr"
     tasks: list[str] | None = None
     extra_tasks: list[str] = field(default_factory=list)
@@ -65,6 +65,8 @@ class SegConfig:
             self.profile = "minimal" if device else "standard"
         if self.moose is None:
             self.moose = not device
+        if self.device is None:  # research: CUDA when available, CPU fallback (ANN-91); device build stays on CPU
+            self.device = "cpu" if device else "auto"
         if self.profile not in PROFILES:
             raise ValueError(f"profile must be one of {PROFILES}, not '{self.profile}'")
         if self.profile == "skeletal" and (device or not self.moose):
@@ -78,8 +80,8 @@ class SegConfig:
                              "(use profile 'standard' for a fast 3 mm draft)")
         if self.modality not in ("auto", "ct", "mr"):
             raise ValueError("modality must be auto, ct or mr")
-        if self.device not in ("cpu", "gpu", "mps"):
-            raise ValueError("device must be cpu, gpu or mps")
+        if self.device not in ("auto", "cpu", "gpu", "mps"):
+            raise ValueError("device must be auto, cpu, gpu or mps")
 
     def to_dict(self) -> dict:
         return asdict(self)
