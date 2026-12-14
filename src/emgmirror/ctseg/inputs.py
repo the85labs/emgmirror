@@ -150,43 +150,110 @@ def load_nifti(path: Path | str, max_voxels: int, refuse_voxels: int) -> tuple[s
     return img, info
 
 
-def _load_nifti_repaired(path: Path, max_voxels: int, refuse_voxels: int,
-                         max_dev: float = 1e-2) -> tuple[sitk.Image, ScanInfo]:
-    """Read a NIfTI whose direction cosines are slightly non-orthonormal (ITK refuses those).
+MAX_DIRECTION_DEVIATION = 1e-2
+
+
+@dataclass
+class RepairedNifti:
+    """Header of a NIfTI whose direction was replaced by the nearest orthonormal one (see open_nifti_repaired).
+
+    Geometry is in ITK's LPS convention. ``dtype`` is what :meth:`read` returns by default: the stored type, or
+    float32 when the header scales the values (as ITK's NIfTI reader does). No pixels are read until
+    :meth:`read`."""
+
+    path: Path
+    shape: tuple[int, ...]
+    spacing: tuple[float, float, float]
+    origin: tuple[float, float, float]
+    direction: tuple[float, ...]
+    deviation: float
+    dtype: np.dtype
+    _image: object = field(repr=False, default=None)
+
+    def read(self, dtype=None) -> sitk.Image:
+        """Load the pixels as a 3D SimpleITK image on the repaired grid (float values are rounded to integer
+        dtypes)."""
+        if len(self.shape) != 3:
+            raise InputRefused(f"expected a single-channel 3D image, got shape {self.shape}")
+        proxy = self._image.dataobj
+        if _is_scaled(proxy):  # scale in float32 (nibabel would scale in float64, twice the memory)
+            arr = proxy.get_unscaled().astype(np.float32)
+            arr *= np.float32(proxy.slope)
+            arr += np.float32(proxy.inter)
+        else:
+            arr = np.asanyarray(proxy)
+        out = np.dtype(dtype or self.dtype)
+        if arr.dtype != out:
+            if np.issubdtype(arr.dtype, np.floating) and np.issubdtype(out, np.integer):
+                arr = np.rint(arr)
+            arr = arr.astype(out)
+        # nibabel arrays are (x, y, z); SimpleITK expects (z, y, x)
+        img = sitk.GetImageFromArray(np.ascontiguousarray(arr.transpose(2, 1, 0)))
+        img.SetSpacing(self.spacing)
+        img.SetOrigin(self.origin)
+        img.SetDirection(self.direction)
+        return img
+
+
+def _is_scaled(proxy) -> bool:
+    slope, inter = getattr(proxy, "slope", 1.0), getattr(proxy, "inter", 0.0)
+    return not (slope == 1.0 and inter == 0.0)
+
+
+def open_nifti_repaired(path: Path | str, max_dev: float = MAX_DIRECTION_DEVIATION) -> RepairedNifti:
+    """Open a NIfTI whose direction cosines are slightly non-orthonormal (ITK refuses those).
 
     Rounding in the writer's affine is common (TotalSegmentator dataset files deviate by ~2e-4). The direction
-    is replaced by the nearest orthonormal matrix (polar decomposition); deviations above ``max_dev`` are
-    refused because the geometry is then genuinely sheared."""
+    is replaced by the nearest orthonormal matrix (polar decomposition); deviations above ``max_dev`` raise
+    :class:`InputRefused` because the geometry is then genuinely sheared. Shared by ctseg and the app intake."""
     import nibabel as nib
 
-    im = nib.load(str(path))
-    if len(im.shape) != 3:
-        raise InputRefused(f"expected a single-channel 3D image, got shape {im.shape}")
+    path = Path(path)
+    try:
+        im = nib.load(str(path))
+    except Exception as e:  # noqa: BLE001 - nibabel raises several types for unreadable files
+        raise InputRefused(f"cannot read '{path.name}' as a NIfTI image ({str(e).splitlines()[0][:120]})") from None
     A = im.affine[:3, :3]
     sp = np.linalg.norm(A, axis=0)
+    if not np.all(sp > 0):
+        raise InputRefused("the image header has a zero voxel spacing")
     D = A / sp
     dev = float(np.abs(D.T @ D - np.eye(3)).max())
     if dev > max_dev:
         raise InputRefused(f"the image axes are not perpendicular (deviation {dev:.3g}); sheared or tilted volumes "
                            "are not supported")
-    size = tuple(int(v) for v in im.shape)
-    if _check_size(size, tuple(float(v) for v in sp), max_voxels, refuse_voxels) is not None:
+    u, _, vt = np.linalg.svd(D)
+    flip = np.diag([-1.0, -1.0, 1.0])  # RAS -> LPS
+    stored = np.dtype(im.get_data_dtype())
+    dtype = np.dtype(np.float32) if _is_scaled(im.dataobj) else stored
+    return RepairedNifti(
+        path=path,
+        shape=tuple(int(v) for v in im.shape),
+        spacing=tuple(float(v) for v in sp),
+        origin=tuple(float(v) for v in flip @ im.affine[:3, 3]),
+        direction=tuple(float(v) for v in (flip @ (u @ vt)).ravel()),
+        deviation=dev,
+        dtype=dtype,
+        _image=im,
+    )
+
+
+def _load_nifti_repaired(path: Path, max_voxels: int, refuse_voxels: int,
+                         max_dev: float = MAX_DIRECTION_DEVIATION) -> tuple[sitk.Image, ScanInfo]:
+    """ctseg's reader for slightly non-orthonormal NIfTI headers (repair in :func:`open_nifti_repaired`)."""
+    rep = open_nifti_repaired(path, max_dev)
+    if len(rep.shape) != 3:
+        raise InputRefused(f"expected a single-channel 3D image, got shape {rep.shape}")
+    size = rep.shape
+    if _check_size(size, rep.spacing, max_voxels, refuse_voxels) is not None:
         raise InputRefused("the image is too large for the memory cap and its header needs repair; export a "
                            "coarser reconstruction")
-    u, _, vt = np.linalg.svd(D)
-    D_ras = u @ vt
-    flip = np.diag([-1.0, -1.0, 1.0])  # RAS -> LPS
-    arr = np.asanyarray(im.dataobj)
-    arr = np.rint(arr).astype(np.int16) if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.int16)
-    img = sitk.GetImageFromArray(np.ascontiguousarray(arr.transpose(2, 1, 0)))
-    img.SetSpacing(tuple(float(v) for v in sp))
-    img.SetOrigin(tuple(float(v) for v in flip @ im.affine[:3, 3]))
-    img.SetDirection(tuple(float(v) for v in (flip @ D_ras).ravel()))
+    img = rep.read(np.int16)
     info = ScanInfo(size, tuple(img.GetSpacing()), tuple(img.GetOrigin()), tuple(img.GetDirection()),
                     source="nifti", resampled=True)
     info.flags.append("direction_repaired")
-    info.warnings.append(f"the image header had slightly non-perpendicular axes (deviation {dev:.1e}); they were "
-                         "made exactly perpendicular, and labels are on the repaired grid (image.nii.gz)")
+    info.warnings.append(f"the image header had slightly non-perpendicular axes (deviation {rep.deviation:.1e}); "
+                         "they were made exactly perpendicular, and labels are on the repaired grid (image.nii.gz)")
     return img, info
 
 

@@ -22,6 +22,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Tuple
 
+import numpy as np
 import SimpleITK as sitk
 
 VOLUME_SUFFIXES = (".nii.gz", ".nii", ".nrrd", ".nhdr", ".mha", ".mhd", ".hdr")
@@ -150,17 +151,77 @@ def _volume_candidates(paths: list[Path]) -> list[Path]:
     return found
 
 
-def _volume_header(path: Path) -> sitk.ImageFileReader:
-    """Read and validate a volume header (no pixels). Raises a plain ``ValueError`` for unusable volumes."""
+class _RepairedHeader:
+    """A NIfTI header ITK refused for slightly non-orthonormal direction cosines, repaired with the helper
+    ctseg uses (:func:`emgmirror.ctseg.inputs.open_nifti_repaired`). Mirrors the ``ImageFileReader`` calls
+    intake makes, so the size checks and the candidate listing treat both alike."""
+
+    def __init__(self, repaired):
+        self.repaired = repaired
+        self._pixel_id = sitk.GetImageFromArray(np.zeros((1, 1, 1), repaired.dtype)).GetPixelID()
+
+    def GetDimension(self) -> int:  # noqa: N802 - mirrors sitk.ImageFileReader
+        return len(self.repaired.shape)
+
+    def GetNumberOfComponents(self) -> int:  # noqa: N802
+        return 1
+
+    def GetSize(self) -> tuple:  # noqa: N802
+        return self.repaired.shape
+
+    def GetSpacing(self) -> tuple:  # noqa: N802
+        return self.repaired.spacing
+
+    def GetPixelID(self) -> int:  # noqa: N802
+        return self._pixel_id
+
+    def GetImageIO(self) -> str:  # noqa: N802
+        return "NiftiImageIO (direction repaired with nibabel)"
+
+    def Execute(self) -> sitk.Image:  # noqa: N802
+        return self.repaired.read()
+
+    def warning(self) -> str:
+        return (
+            f"The volume header's axes were slightly non-perpendicular (direction deviation "
+            f"{self.repaired.deviation:.1e}, typically rounding in the exporting software); they were replaced by "
+            "the nearest exactly perpendicular axes before processing. Voxel values and spacing are unchanged."
+        )
+
+
+def _repaired_header(path: Path, exc: RuntimeError) -> _RepairedHeader | None:
+    """The repaired header when ITK refused a NIfTI only for non-orthonormal direction cosines, else ``None``.
+
+    Deviations above the shared limit raise a plain ``ValueError`` (the axes are genuinely sheared)."""
+    if "orthonormal" not in str(exc) or not path.name.lower().endswith((".nii", ".nii.gz")):
+        return None
+    from emgmirror.ctseg.inputs import InputRefused, open_nifti_repaired
+
+    try:
+        return _RepairedHeader(open_nifti_repaired(path))
+    except InputRefused as refused:
+        raise ValueError(
+            f"Could not read the uploaded volume ({path.name}): {refused}. Re-export the volume without "
+            "gantry tilt or shear (resampled onto perpendicular axes)."
+        ) from None
+
+
+def _volume_header(path: Path) -> sitk.ImageFileReader | _RepairedHeader:
+    """Read and validate a volume header (no pixels). Raises a plain ``ValueError`` for unusable volumes.
+
+    A NIfTI whose direction cosines are slightly non-orthonormal (ITK refuses those) gets a repaired header
+    instead of a reader (see :class:`_RepairedHeader`)."""
     reader = sitk.ImageFileReader()
     reader.SetFileName(str(path))
     try:
         reader.ReadImageInformation()
     except RuntimeError as exc:
-        raise ValueError(
-            f"Could not read the uploaded volume ({path.name}): {str(exc).splitlines()[0][:180]}. "
-            "Check that the file is complete and is a NIfTI, NRRD or MetaImage volume."
-        ) from None
+        reader = _repaired_header(path, exc)
+        if reader is None:
+            raise ValueError(
+                f"Could not read the uploaded volume ({path.name}): {str(exc).splitlines()[0][:180]}. "
+                "Check that the file is complete and is a NIfTI, NRRD or MetaImage volume."
+            ) from None
     dim, comps = reader.GetDimension(), reader.GetNumberOfComponents()
     if dim != 3 or comps != 1:
         if dim == 4 or (dim > 3 and comps == 1):
@@ -209,6 +270,12 @@ def _read_volume(path: Path) -> tuple[sitk.Image, dict]:
         "intensity_units": "unknown; retained from source volume",
         "resource_estimate": resource_estimate,
     }
+    if isinstance(reader, _RepairedHeader):
+        info["direction_repaired"] = {
+            "deviation": reader.repaired.deviation,
+            "method": "nearest orthonormal matrix (polar decomposition)",
+        }
+        info["warnings"] = [reader.warning()]
     return image, info
 
 
@@ -539,6 +606,12 @@ def _write_canonical(image: sitk.Image, output: Path, info: dict) -> dict:
         "conversion_history": [{"operation": "container decode and NIfTI serialization", "resampled": False}],
         "source_package_retained": True,
     })
+    if info.get("direction_repaired"):
+        info["conversion_history"].append({
+            "operation": "direction cosines replaced by the nearest orthonormal matrix",
+            "deviation": info["direction_repaired"]["deviation"],
+            "resampled": False,
+        })
     return info
 
 # ---------------------------------------------------------------------------
