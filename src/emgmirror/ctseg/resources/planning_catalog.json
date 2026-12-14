@@ -27,5 +27,26 @@
       "profile_policy": "always_or_any_region"
     },
     "moose:clin_ct_body_composition": {"regions": ["lumbar"], "modalities": ["CT"]}
+  },
+  "coverage": {
+    "doc": "ANN-90 scan-coverage rule, see emgmirror.ctseg.coverage.scan_coverage_filter. A listed structure is kept when one of its body regions has evidence in the fused output: markers of that region (the 'regions' markers above plus the 'anchors' below) on OTHER structures totalling at least region_min_ml, or the structure itself at least region_min_ml. Otherwise it is removed as outside the scan coverage. Unlisted structures are never removed. Adjacent regions are listed on purpose so a structure cut by the scan edge is kept.",
+    "anchors": {
+      "shoulder": ["^(humerus|clavicula|scapula)_(left|right)$"],
+      "forearm_hand": ["^(radius|ulna|carpal|metacarpal)_(left|right)$"],
+      "leg_foot": ["^(patella|tibia|fibula|tarsal|metatarsal)_(left|right)$"]
+    },
+    "labels": [
+      {"pattern": "^skull$", "regions": ["head", "neck"]},
+      {"pattern": "^vertebrae_.*$", "regions": ["spine", "head", "neck", "thorax", "abdomen", "pelvis"]},
+      {"pattern": "^(rib_(left|right)_\\d+|sternum|costal_cartilages)$", "regions": ["thorax", "neck", "abdomen", "shoulder"]},
+      {"pattern": "^(clavicula|scapula)_(left|right)$", "regions": ["thorax", "neck", "shoulder"]},
+      {"pattern": "^humerus_(left|right)$", "regions": ["shoulder", "upper_limb", "forearm_hand", "thorax"]},
+      {"pattern": "^(radius|ulna)_(left|right)$", "regions": ["upper_limb", "forearm_hand"]},
+      {"pattern": "^(carpal|metacarpal|phalanges_hand)_(left|right)$", "regions": ["forearm_hand", "upper_limb", "pelvis", "lower_limb"]},
+      {"pattern": "^(hip_(left|right)|sacrum)$", "regions": ["pelvis", "abdomen", "lumbar", "lower_limb"]},
+      {"pattern": "^femur_(left|right)$", "regions": ["pelvis", "lower_limb", "leg_foot"]},
+      {"pattern": "^(patella|tibia|fibula)_(left|right)$", "regions": ["lower_limb", "leg_foot"]},
+      {"pattern": "^(tarsal|metatarsal|phalanges_feet)_(left|right)$", "regions": ["leg_foot"]}
+    ]
   }
 }
