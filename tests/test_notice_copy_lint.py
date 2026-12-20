@@ -16,7 +16,6 @@ BANNED = {
     r"\b24\s*h": "no '24 h' timing promise",
     r"\bwithin\b": "no 'within ...' timing promise",
     r"automatically\s+(deleted|removed)": "no 'automatically deleted' promise",
-    r"you\s+can\s+delete\s+your\s+upload": "the delete feature has not shipped",
     r"train(ed|ing)?\s+any\s+ai": "'not used to train any AI' needs a recorded decision first (N6)",
     # a retention period is rendered from GET /api/config, never written into the copy
     r"\b\d+(\.\d+)?\s*(h|hrs?|hours?|days?|weeks?|months?)\b": "no hard-coded retention period",
@@ -58,10 +57,12 @@ def test_notice_copy_has_no_banned_phrases(path):
 
 def test_lint_catches_the_banned_phrases():
     samples = ["Files are kept for 24 h.", "Removed within a day.", "Uploads are automatically deleted.",
-               "You can delete your upload at any time.", "Not used to train any AI.", "Kept for 30 days."]
+               "Not used to train any AI.", "Kept for 30 days."]
     for s in samples:
         assert find_violations([s]), s
     assert not find_violations(["The server may remove stored files once they are older than ${period}."])
+    # delete shipped with ANN-30, so the notice may say the user can delete their upload
+    assert not find_violations(["You can delete your upload at any time."])
 
 
 def test_lint_ignores_comments_but_reads_strings(tmp_path):

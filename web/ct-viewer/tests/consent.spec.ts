@@ -155,7 +155,7 @@ test('N5: the retention period and contact come from server config; none is show
   await expect(notice).toContainText('contact details to be added before release')
   await expect(page.getByTestId('notice-retention')).toHaveCount(0)
   const text = (await page.getByTestId('consent-gate').innerText()).toLowerCase()
-  for (const banned of ['24 h', 'within', 'automatically deleted', 'you can delete your upload', 'train any ai']) expect(text).not.toContain(banned)
+  for (const banned of ['24 h', 'within', 'automatically deleted', 'train any ai']) expect(text).not.toContain(banned)
   expect(text).not.toMatch(/\d+\s*(h|hours?|days?)\b/)
 })
 

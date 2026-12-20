@@ -7,7 +7,6 @@
 // Rules, enforced by tests/test_notice_copy_lint.py and tests/test_ui_copy_lint.py (CI):
 // - no timing promise: no fixed number of hours, no "deleted by <some time>" and no promise of deletion by
 //   machine (the lints list the exact banned phrases);
-// - no claim that the user can delete the upload themselves until the notice wording for it is signed off;
 // - a retention period is never written here: it is rendered from the server's config (`GET /api/config`
 //   `retention_days`, i.e. `CTAPP_RETENTION_DAYS`, the same value the retention sweeper uses), and when that is
 //   null no period is shown at all.
@@ -16,7 +15,7 @@
 // the user agreed to.
 
 /** Version of the notice text the user agrees to. Sent as `notice_version` when a job is created. */
-export const NOTICE_VERSION = '2026-12-06.draft-1'
+export const NOTICE_VERSION = '2026-12-20.draft-2'
 
 /** Replaced by the server's configured contact (`grievance_contact` from `GET /api/config`). */
 export const GRIEVANCE_PLACEHOLDER = '{{GRIEVANCE_CONTACT}}'
@@ -35,11 +34,11 @@ export const NOTICE = {
     },
     {
       heading: 'Who can see it',
-      body: 'Anyone who has the link to your result page can open it. Keep the link private. The people who run this service can also reach stored files.',
+      body: 'Only you, while signed in. Anyone else who opens the link to your result page sees nothing. The people who run this service can also reach stored files.',
     },
     {
       heading: 'How to withdraw',
-      body: `To withdraw your upload and have it removed, contact ${GRIEVANCE_PLACEHOLDER} and include the link to your result page.`,
+      body: `To withdraw your upload, open its result page and choose Delete upload. It and everything made from it are removed, and you see the time of deletion. If you can’t, contact ${GRIEVANCE_PLACEHOLDER}.`,
     },
     {
       heading: 'Questions or complaints',
