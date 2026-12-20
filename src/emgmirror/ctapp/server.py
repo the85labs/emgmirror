@@ -52,7 +52,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp import audit, auth, storage
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -89,6 +89,9 @@ work: "queue.Queue[str]" = queue.Queue()
 async def _lifespan(_app):
     _refuse_dev_on_public_host()
     _warn_dev_tunnel()
+    store = _storage()
+    if isinstance(store, storage.MirroredStorage):  # after a redeploy, continue the audit log kept in the bucket
+        store.restore_file(AUDIT_LOG, "audit.log")
     yield
 
 
@@ -114,7 +117,7 @@ def _job_dir(job: str) -> Path:
     if len(job) != 24 or not set(job) <= JOB_ID_CHARS:
         raise HTTPException(404, "not found")
     d = JOBS / job
-    if not d.is_dir():
+    if not d.is_dir() and not _storage().exists(job):  # a persistent store restores the job after a restart
         raise HTTPException(404, "not found")
     return d
 
@@ -126,16 +129,35 @@ def _status(d: Path, **kw) -> dict:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(st))
     tmp.replace(f)
+    _sync(d.name)
     return st
+
+
+def _sync(job: str) -> None:
+    """Mirror the job's new or changed files to persistent storage (no-op on local disk). A failed upload is
+    logged and retried at the next status update; it never fails the job."""
+    store = _storage()
+    if isinstance(store, storage.MirroredStorage):
+        try:
+            store.sync(job)
+        except Exception as e:  # noqa: BLE001
+            print(f"[ctapp] storage sync failed: {type(e).__name__}", flush=True)
 
 
 def _log(job: str, msg: str) -> None:
     print(f"[ctapp] job={job} {msg}", flush=True)
 
 
+_STORES: dict[Path, LocalDiskStorage] = {}
+
+
 def _storage() -> LocalDiskStorage:
-    """The job store (``storage.JobStorage``); built per call so ``JOBS`` can be redirected (tests)."""
-    return LocalDiskStorage(JOBS)
+    """The job store (``storage.JobStorage``) chosen by ``CTAPP_STORAGE``; one per ``JOBS`` root, so ``JOBS`` can
+    be redirected (tests)."""
+    store = _STORES.get(JOBS)
+    if store is None:
+        store = _STORES[JOBS] = storage.from_env(JOBS)
+    return store
 
 
 def _audit(who: str, job: str, action: str, **extra) -> None:
@@ -143,6 +165,13 @@ def _audit(who: str, job: str, action: str, **extra) -> None:
         audit.write(AUDIT_LOG, who, auth.job_ref(job), action, **extra)
     except OSError as e:  # an unwritable audit log is reported, never silently ignored
         print(f"[ctapp] audit log write failed: {type(e).__name__}", flush=True)
+        return
+    store = _storage()
+    if isinstance(store, storage.MirroredStorage):  # the audit log is the only record kept after a delete
+        try:
+            store.sync_file(AUDIT_LOG, "audit.log")
+        except Exception as e:  # noqa: BLE001
+            print(f"[ctapp] audit log upload failed: {type(e).__name__}", flush=True)
 
 
 # ------------------------------------------------------------------ retention and deletion (ANN-30)

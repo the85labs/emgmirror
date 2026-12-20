@@ -62,3 +62,9 @@ variable "keep_image_versions" {
   type        = number
   default     = 30
 }
+
+variable "job_bucket" {
+  description = "Create one private bucket per environment for uploads and results, and point the service at it (CTAPP_STORAGE=gcs). Needs founder + Senior PM approval (ANN-30 AC 11)."
+  type        = bool
+  default     = false
+}

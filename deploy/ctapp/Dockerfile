@@ -29,7 +29,8 @@ RUN pip install --no-cache-dir "torch==2.14.1" "torchvision==0.29.1" \
 COPY requirements-ctseg.txt requirements-ctmesh.txt ./
 RUN grep -v -E "^\s*(moosez|torch|torchvision)" requirements-ctseg.txt > req-seg.txt \
     && pip install --no-cache-dir -r req-seg.txt -r requirements-ctmesh.txt \
-       "fastapi>=0.110" "uvicorn[standard]>=0.29" pyyaml scikit-image fast-simplification networkx
+       "fastapi>=0.110" "uvicorn[standard]>=0.29" pyyaml scikit-image fast-simplification networkx \
+       "google-cloud-storage>=2.18"
 # bake the Apache-licensed TotalSegmentator `total` weights (1.5 mm and 3 mm) into the image; no usage statistics
 RUN mkdir -p /opt/totalseg && echo '{"send_usage_stats": false, "prediction_counter": 0}' > /opt/totalseg/config.json \
     && totalseg_download_weights -t total \
