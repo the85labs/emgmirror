@@ -6,6 +6,7 @@ import trimesh
 
 from emgmirror.ctmesh import DISCLAIMER, LPS_TO_GLTF, decimate, gltf
 from emgmirror.ctmesh.geometry import gltf_to_lps
+from emgmirror.ctmesh.pipeline import first_picture_meshes
 
 
 def test_glb_round_trip_both_encodings(tmp_path):
@@ -62,6 +63,26 @@ def test_manifest_follows_the_s3_contract(pipeline_out, oblique):
     for f in ("labels.nii.gz", "labels.json", "segmentation.seg.dcm", "combined_web.glb", "combined_print.glb",
               "combined_print.3mf", "qc.json"):
         assert (out / f).exists(), f
+
+
+def test_first_picture_model_is_a_light_copy_of_the_web_model(pipeline_out):
+    out, man = pipeline_out
+    assert man["combined"]["first"] == "combined_first.glb"
+    _, first = gltf.read_glb(out / "combined_first.glb")
+    _, web = gltf.read_glb(out / "combined_web.glb")
+    assert [n["name"] for n in first] == [n["name"] for n in web]  # the viewer matches structures by name
+    for a, b in zip(first, web):
+        pa, pb = a["positions_gltf"], b["positions_gltf"]
+        size = np.ptp(pb, axis=0).max()
+        assert 0 < len(a["faces"]) <= len(b["faces"])
+        assert np.allclose(pa.min(0), pb.min(0), atol=0.1 * size) and np.allclose(pa.max(0), pb.max(0), atol=0.1 * size)
+
+
+def test_first_picture_budget_is_shared_and_small_bones_keep_a_shape():
+    big, small = trimesh.creation.icosphere(6, 100.0), trimesh.creation.icosphere(3, 6.0)
+    a, b = first_picture_meshes([big, small], 8000, 5.0)
+    assert len(a.faces) <= 8000 and 100 <= len(b.faces) <= 200
+    assert all(len(x.faces) == len(y.faces) for x, y in zip(first_picture_meshes([big, small], 10**6, 5.0), (big, small)))
 
 
 def test_marker_lands_in_the_right_place_in_every_export(pipeline_out, oblique):

@@ -3,12 +3,11 @@ import { OrbitControls } from '@react-three/drei'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { MeshoptDecoder } from 'meshoptimizer/decoder'
-import { fetchBuffer } from '../lib/fetchCache'
 import type { Structure } from '../lib/manifest'
 import type { VolumeResult } from '../lib/volume'
 import { ModelEngine, type ClipRegion } from './engine'
+import { loadGlb } from './loadGlb'
+import { RESTORE_COPY, RestoreBudget, whenVisible } from './contextLoss'
 import { clipRegion, type ClipState } from './clip'
 import { writeEdgeLabels } from '../lib/orientation'
 import { gltfToLps, lpsToGltf, type Vec3 } from '../lib/coords'
@@ -32,6 +31,10 @@ export interface StructureState {
 
 export interface ModelViewProps {
   glbUrl: string
+  /** a light copy of the same model: shown first, then replaced by `glbUrl` without moving the camera */
+  firstUrl?: string | null
+  /** with a light copy on screen, the full model waits for this before it downloads */
+  detailGate?: Promise<void>
   structures: Structure[]
   states: StructureState[]
   volume: VolumeResult | null
@@ -46,6 +49,8 @@ export interface ModelViewProps {
   reducedMotion: boolean
   lowPower: boolean
   onLoaded: (info: { ms: number; triangles: number }) => void
+  /** the full model replaced the light one shown first, or could not be loaded (the light one stays) */
+  onDetail?: (info: { triangles: number } | { error: string }) => void
   onError: (msg: string) => void
   onHover: (index: number, x: number, y: number) => void
   onPick: (index: number) => void
@@ -81,15 +86,6 @@ export interface ModelApi extends ViewAdapter {
   setCamera(c: ModelCamera): void
 }
 
-MeshoptDecoder.useWorkers?.(Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)))
-
-function loadGlb(url: string): Promise<THREE.Group> {
-  const loader = new GLTFLoader()
-  loader.setMeshoptDecoder(MeshoptDecoder)
-  // DW-2: the download usually started when the manifest arrived (App prefetches it); this reads the same bytes
-  return fetchBuffer(url).then((buf) => loader.parseAsync(buf, new URL('.', new URL(url, location.href)).href)).then((g) => g.scene)
-}
-
 const PRESET_DIR: Record<ViewPreset, { dir: THREE.Vector3; up: THREE.Vector3 }> = {
   // glTF axes from LPS: +X = patient left, +Y = superior, +Z = anterior
   anterior: { dir: new THREE.Vector3(0, 0, 1), up: new THREE.Vector3(0, 1, 0) },
@@ -100,10 +96,17 @@ const PRESET_DIR: Record<ViewPreset, { dir: THREE.Vector3; up: THREE.Vector3 }> 
   inferior: { dir: new THREE.Vector3(0, -1, 0), up: new THREE.Vector3(0, 0, 1) },
 }
 
-function Scene(props: ModelViewProps) {
+function countTriangles(e: ModelEngine): number {
+  let n = 0
+  for (const it of e.items) n += (it.mesh.geometry.index?.count ?? it.mesh.geometry.attributes.position.count) / 3
+  return Math.round(n)
+}
+
+function Scene(props: ModelViewProps & { keep: Keep }) {
   const { gl, camera, size, invalidate } = useThree()
   const controls = useRef<OrbitControlsImpl>(null)
   const [engine, setEngine] = useState<ModelEngine | null>(null)
+  const [detail, setDetail] = useState(0)
   const anim = useRef<{ from: THREE.Vector3; to: THREE.Vector3; upFrom: THREE.Vector3; upTo: THREE.Vector3; t0: number; dur: number } | null>(null)
   const propsRef = useRef(props)
   const pendingReady = useRef<{ t0: number; tris: number } | null>(null)
@@ -119,35 +122,62 @@ function Scene(props: ModelViewProps) {
     })
     let cancelled = false
     const t0 = performance.now()
-    loadGlb(props.glbUrl)
-      .then(async (root) => {
-        if (cancelled) return
-        e.setStructures(root, props.structures)
-        propsRef.current.states.forEach((st, i) => {
-          const it = e.items.find((x) => x.index === i)
-          if (it) {
-            it.visible = st.visible
-            it.opacity = st.opacity
-          }
-        })
-        e.rebuild()
-        fit(e, cam, 'anterior', false)
-        await e.warmUp()
-        if (cancelled) return
-        let tris = 0
-        for (const it of e.items) tris += (it.mesh.geometry.index?.count ?? it.mesh.geometry.attributes.position.count) / 3
-        pendingReady.current = { t0, tris: Math.round(tris) }
-        setEngine(e)
-        propsRef.current.onBounds(e.bounds.clone())
-        invalidate()
+    const show = async (root: THREE.Group) => {
+      e.setStructures(root, props.structures)
+      propsRef.current.states.forEach((st, i) => {
+        const it = e.items.find((x) => x.index === i)
+        if (it) {
+          it.visible = st.visible
+          it.opacity = st.opacity
+        }
       })
-      .catch((err) => propsRef.current.onError(`Could not load the 3D model: ${err?.message ?? err}`))
+      e.rebuild()
+      fit(e, cam, 'anterior', false)
+      const pose = props.keep.pose
+      if (pose) {
+        // the view was rebuilt after the device dropped it: come back to where the camera was
+        cam.position.set(...pose.position)
+        cam.up.set(...pose.up)
+        controls.current?.target.set(...pose.target)
+        cam.lookAt(new THREE.Vector3(...pose.target))
+        controls.current?.update()
+      }
+      await e.warmUp()
+      if (cancelled) return
+      if (!props.keep.reported) pendingReady.current = { t0, tris: countTriangles(e) }
+      setEngine(e)
+      propsRef.current.onBounds(e.bounds.clone())
+      invalidate()
+    }
+    void (async () => {
+      const first = props.firstUrl && props.firstUrl !== props.glbUrl ? await loadGlb(props.firstUrl).catch(() => null) : null
+      if (cancelled) return
+      if (first) {
+        await show(first)
+        await props.detailGate
+      }
+      if (cancelled) return
+      try {
+        const root = await loadGlb(props.glbUrl)
+        if (cancelled) return
+        if (!first) return await show(root)
+        e.setStructures(root, props.structures)
+        setDetail((d) => d + 1) // re-applies visibility, erased parts and the cut to the finer model
+        propsRef.current.onBounds(e.bounds.clone())
+        propsRef.current.onDetail?.({ triangles: countTriangles(e) })
+      } catch (err) {
+        if (cancelled) return
+        const msg = `Could not load the 3D model: ${(err as Error)?.message ?? err}`
+        if (first) propsRef.current.onDetail?.({ error: msg })
+        else propsRef.current.onError(msg)
+      }
+    })().catch((err) => !cancelled && propsRef.current.onError(`Could not show the 3D model: ${err?.message ?? err}`))
     return () => {
       cancelled = true
       e.dispose()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.glbUrl])
+  }, [props.glbUrl, props.firstUrl])
 
   useEffect(() => {
     if (!engine) return
@@ -175,7 +205,7 @@ function Scene(props: ModelViewProps) {
     engine.selected = props.selected
     engine.rebuild()
     invalidate()
-  }, [engine, props.states, props.isolated, props.selected, invalidate])
+  }, [engine, detail, props.states, props.isolated, props.selected, invalidate])
 
   const mk = props.marker
   useEffect(() => {
@@ -188,7 +218,7 @@ function Scene(props: ModelViewProps) {
     if (!engine) return
     engine.setErasures(props.erasures)
     invalidate()
-  }, [engine, props.erasures, invalidate])
+  }, [engine, detail, props.erasures, invalidate])
 
   useEffect(() => {
     if (!engine || !props.volume) return
@@ -208,7 +238,7 @@ function Scene(props: ModelViewProps) {
     const region: ClipRegion | null = clipRegion(props.clip, engine.bounds)
     engine.setClip(region)
     invalidate()
-  }, [engine, props.clip, invalidate])
+  }, [engine, detail, props.clip, invalidate])
 
   // camera changes: reported to the parent (compare sync) and as a read-only test hook on the view container
   const applying = useRef(false)
@@ -217,16 +247,30 @@ function Scene(props: ModelViewProps) {
     const c = controls.current
     if (!engine || !c) return
     const wrap = gl.domElement.closest('[data-testid="model-canvas"]') as HTMLElement | null
+    let rest = 0
     const onChange = () => {
+      if (propsRef.current.lowPower) {
+        engine.moving = true
+        clearTimeout(rest)
+        rest = window.setTimeout(() => {
+          engine.moving = false
+          invalidate()
+        }, 160)
+      }
       const r = (v: THREE.Vector3) => [v.x, v.y, v.z] as [number, number, number]
       const pose: CameraPose = { position: r(camera.position), target: r(c.target), up: r(camera.up), seq: ++poseSeq.current }
+      propsRef.current.keep.pose = pose
       if (wrap) wrap.dataset.camera = pose.position.map((v) => v.toFixed(4)).join(',')
       if (!applying.current) propsRef.current.onCamera?.(pose)
     }
     onChange()
     c.addEventListener('change', onChange)
-    return () => c.removeEventListener('change', onChange)
-  }, [engine, gl, camera])
+    return () => {
+      clearTimeout(rest)
+      engine.moving = false
+      c.removeEventListener('change', onChange)
+    }
+  }, [engine, gl, camera, invalidate])
 
   const sync = props.syncCamera
   useEffect(() => {
@@ -315,6 +359,7 @@ function Scene(props: ModelViewProps) {
     if (pr) {
       // report "ready" only once the first full frame has been drawn
       pendingReady.current = null
+      propsRef.current.keep.reported = true
       propsRef.current.onLoaded({ ms: performance.now() - pr.t0, triangles: pr.tris })
     }
   }, 1)
@@ -347,6 +392,7 @@ function Scene(props: ModelViewProps) {
         return [out]
       },
       capture() {
+        engine.moving = false
         engine.render()
         return el
       },
@@ -493,22 +539,64 @@ function Scene(props: ModelViewProps) {
   )
 }
 
+/** What survives when the 3D view is rebuilt after the device dropped its graphics context. */
+interface Keep {
+  pose: CameraPose | null
+  reported: boolean
+}
+
 export default function ModelView(props: ModelViewProps) {
   const dpr = useMemo<[number, number]>(() => (props.lowPower ? [1, 1.5] : [1, 2]), [props.lowPower])
+  const keep = useRef<Keep>({ pose: null, reported: false })
+  // a lost graphics context (see contextLoss.ts): a fresh canvas with the same camera
+  const [epoch, setEpoch] = useState(0)
+  const [lost, setLost] = useState<'no' | 'restoring' | 'stopped'>('no')
+  const current = useRef(0)
+  current.current = epoch
+  const budget = useRef(new RestoreBudget())
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  useEffect(() => {
+    if (lost !== 'restoring') return
+    return whenVisible(() => {
+      setEpoch((n) => n + 1)
+      setLost('no')
+    })
+  }, [lost])
+
   return (
-    <Canvas
-      className="model-canvas"
-      frameloop="demand"
-      dpr={dpr}
-      camera={{ fov: 30, position: [0, 0, 3], near: 0.01, far: 50 }}
-      gl={{ antialias: false, alpha: false, stencil: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }}
-      onCreated={({ gl }) => {
-        gl.toneMapping = THREE.NoToneMapping
-        gl.outputColorSpace = THREE.SRGBColorSpace
-      }}
-      aria-hidden="true"
-    >
-      <Scene {...props} />
-    </Canvas>
+    <>
+      <Canvas
+        key={epoch}
+        className="model-canvas"
+        frameloop="demand"
+        dpr={dpr}
+        camera={{ fov: 30, position: [0, 0, 3], near: 0.01, far: 50 }}
+        gl={{ antialias: false, alpha: false, stencil: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }}
+        onCreated={({ gl }) => {
+          gl.toneMapping = THREE.NoToneMapping
+          gl.outputColorSpace = THREE.SRGBColorSpace
+          gl.domElement.addEventListener('webglcontextlost', (ev) => {
+            ev.preventDefault()
+            // a canvas that is being replaced also reports a lost context: only the one on screen counts
+            if (!mounted.current || current.current !== epoch) return
+            setLost(budget.current.allow() ? 'restoring' : 'stopped')
+          })
+        }}
+        aria-hidden="true"
+      >
+        <Scene {...props} keep={keep.current} />
+      </Canvas>
+      {lost !== 'no' && (
+        <div className="loading" role="status" data-testid="model-restoring">
+          {RESTORE_COPY[lost]}
+        </div>
+      )}
+    </>
   )
 }

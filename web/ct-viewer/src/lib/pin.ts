@@ -187,7 +187,8 @@ export function caseFileUrls(base: string, doc: Manifest | Preview, stage: 'comp
   if (stage === 'complete') {
     const m = doc as Manifest
     if (m.kind === 'xray_2d') add(m.image ?? 'xray.png')
-    if (m.combined?.web) add(m.combined.web)
+    add(m.combined?.first)
+    add(m.combined?.web)
     if (m.kind !== 'volume_only' && m.kind !== 'xray_2d') add(v.labels_preview ?? v.labels ?? 'labels.nii.gz')
     add(m.analysis?.file)
   }

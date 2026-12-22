@@ -1,8 +1,8 @@
 """CT label map to 3D meshes (milestone S2 of docs/ct_platform/PLAN.md).
 
 Input: ``labels.nii.gz`` (uint16 label map on the CT grid) plus ``labels.json`` (the S1 contract).
-Output: per-structure GLB/STL/3MF, ``combined_web.glb``, ``combined_print.glb``, a DICOM-SEG file, the label map
-copied through and ``manifest.json`` (the S3 contract). See ``pipeline.run``.
+Output: per-structure GLB/STL/3MF, ``combined_web.glb``, ``combined_first.glb`` (light, for the first picture),
+``combined_print.glb``, a DICOM-SEG file, the label map copied through and ``manifest.json`` (the S3 contract). See ``pipeline.run``.
 
 Research use, not for diagnosis or surgical planning.
 """

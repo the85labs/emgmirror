@@ -49,6 +49,7 @@ import OrBar from './care/OrBar'
 import ShareDialog, { SharedBanner } from './care/ShareDialog'
 import { sharingEnabled } from './care/share'
 import { CARE } from './care/copy'
+import { EXPLAIN, explainUrl } from './explain/copy'
 
 // DW-2: the 3D model's code starts loading with the page (not after the manifest), in parallel with the data
 const modelViewChunk = new URLSearchParams(location.search).has('result') ? import('./model/ModelView') : null
@@ -117,6 +118,15 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [modelReady, setModelReady] = useState(false)
   const [loadInfo, setLoadInfo] = useState<{ ms: number; triangles: number } | null>(null)
+  const [detailNote, setDetailNote] = useState<string | null>(null)
+  /** the full model is in place (or will not come): nothing else needs the network first */
+  const [detailDone, setDetailDone] = useState(false)
+  /** opens when the full model may use the network: not while the user waits for the volume or the slices */
+  const [detailGate] = useState(() => {
+    let open = () => {}
+    const promise = new Promise<void>((r) => (open = r))
+    return { promise, open }
+  })
   const [volume, setVolume] = useState<VolumeResult | null>(null)
   const [fullVolume, setFullVolume] = useState<VolumeResult | null>(null)
   const [bounds, setBounds] = useState<THREE.Box3 | null>(null)
@@ -124,7 +134,8 @@ export default function App() {
   const [sliceMode, setSliceMode] = useState<SliceMode>('multi')
   const [slicesOpened, setSlicesOpened] = useState(false)
   const [findingFocus, setFindingFocus] = useState<[number, number, number] | null>(null)
-  const [sliceStatus, setSliceStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
+  // loading until the slice view says otherwise: its code downloads on demand
+  const [sliceStatus, setSliceStatus] = useState<{ loading: boolean; error?: string }>({ loading: true })
   const [win, setWin] = useState<WindowState>(preset('soft'))
   const [clip, setClip] = useState<ClipState>(DEFAULT_CLIP)
   const [ctOpacity, setCtOpacity] = useState(0.92)
@@ -416,7 +427,10 @@ export default function App() {
   // version of the result as delivered, then the review record for it
   useEffect(() => {
     if (!hasModel(manifest)) return
-    modelHash(join(base, 'manifest.json'), versioned(base, manifest.combined.web, manifest.file_versions))
+    // the light model goes first on the network; the hash needs the full one
+    const { first, web } = manifest.combined
+    ;(first ? detailGate.promise : Promise.resolve())
+      .then(() => modelHash(join(base, 'manifest.json'), versioned(base, web, manifest.file_versions)))
       .then((h) => setRecord(loadRecord(h)))
       .catch(() => setRecord(null))
   }, [manifest, base])
@@ -430,16 +444,16 @@ export default function App() {
     }
   }, [record])
 
-  // the CT preview (for the slice on the cut) starts only once the model is on
+  // the CT preview (for the slice on the cut) starts only once the full model is on
   // screen, so it never competes with the model for bandwidth
   useEffect(() => {
-    if (!modelReady || !manifest || volume) return
+    if (!modelReady || !manifest || volume || (manifest.combined?.first && !detailDone)) return
     const prev = manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'
     loadVolume(versioned(base, prev, manifest.file_versions), lowPower ? 192 : 256)
       .then(setVolume)
       .catch(() => setVolume(null))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelReady, manifest])
+  }, [modelReady, manifest, detailDone])
 
   // a finer volume for the oblique view, only when asked for
   useEffect(() => {
@@ -458,6 +472,16 @@ export default function App() {
     setLoadInfo({ ms: total, triangles: info.triangles })
     ;(window as unknown as { __ctv: unknown }).__ctv = { modelReadyMs: total, triangles: info.triangles }
     setAnnounce(COPY.modelLoaded)
+  }, [])
+
+  // the full model replaced the light one: the load line and the test hook report the final count
+  const onDetail = useCallback((info: { triangles: number } | { error: string }) => {
+    setDetailDone(true)
+    if ('error' in info) return setDetailNote(COPY.detailFailed)
+    setDetailNote(null)
+    setLoadInfo((l) => (l ? { ...l, triangles: info.triangles } : l))
+    const w = window as unknown as { __ctv?: Record<string, unknown> }
+    w.__ctv = { ...w.__ctv, triangles: info.triangles, fullDetail: true }
   }, [])
 
   const onDraftLoaded = useCallback((info: { ms: number; triangles: number }) => {
@@ -615,6 +639,14 @@ export default function App() {
   // remember opened uploads (prefetch source) and, once this case is on screen, prefetch the next ones
   const firstFrame = modelReady || (!!volStatus.ms && !volStatus.loading)
   useEffect(() => {
+    const busy = (tab === 'volume' && !(volStatus.ms && !volStatus.loading) && !volStatus.error) || (tab === 'slices' && sliceStatus.loading && sliceMode !== 'oblique')
+    if (modelReady && !busy) detailGate.open()
+  }, [modelReady, tab, volStatus, sliceStatus, sliceMode, detailGate])
+  // the slice viewer is the largest part of the app: fetch its code once the first view is on screen, not before
+  useEffect(() => {
+    if (firstFrame && (detailDone || !manifest?.combined?.first)) void import('./slices/SliceView').catch(() => undefined)
+  }, [firstFrame, detailDone, manifest])
+  useEffect(() => {
     if (!deleteTarget || !firstFrame) return
     rememberRecent(deleteTarget)
     prefetchWhenIdle(deleteTarget)
@@ -649,10 +681,14 @@ export default function App() {
   const meshManifest = manifest ?? shownDraft
   const meshBase = manifest ? base : join(base, DRAFT_DIR)
   const glbUrl = hasModel(meshManifest) ? versioned(meshBase, meshManifest.combined.web, meshManifest.file_versions) : null
+  // (a draft is coarse already: it has no use for a lighter copy)
+  const firstUrl = hasModel(manifest) && manifest.combined.first ? versioned(base, manifest.combined.first, manifest.file_versions) : null
   // DW-2: start downloading the model as soon as the manifest names it (the 3D view reads the same download)
   useEffect(() => {
-    if (glbUrl) fetchBuffer(glbUrl).catch(() => undefined)
-  }, [glbUrl])
+    if (!glbUrl) return
+    // with a light copy, only that one: the view fetches the full model once the light one is on screen
+    fetchBuffer(firstUrl ?? glbUrl).catch(() => undefined)
+  }, [glbUrl, firstUrl])
   // the full-quality pass failed: the draft's structures leave with it (the failure panel explains what happened)
   useEffect(() => {
     if (!modelFailed || !draft) return
@@ -977,6 +1013,11 @@ export default function App() {
             {COPY.structures}
           </button>
           {sharingOn && deleteTarget && !readOnly && jobStatus?.access === 'owner' && jobStatus.state === 'done' && <ShareDialog job={deleteTarget} />}
+          {modelOk && !reference && !orMode && (
+            <a className="my-cases" href={explainUrl(location.href)} data-testid="explain-link">
+              {EXPLAIN.open}
+            </a>
+          )}
           {!reference && (
             <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!modelOk}>
               {COPY.downloads}
@@ -1182,6 +1223,8 @@ export default function App() {
                 <ModelView
                   key={manifest ? 'final' : 'draft'}
                   glbUrl={glbUrl!}
+                  firstUrl={firstUrl}
+                  detailGate={detailGate.promise}
                   structures={structures}
                   states={effStates}
                   volume={volume}
@@ -1196,6 +1239,7 @@ export default function App() {
                   reducedMotion={reducedMotion}
                   lowPower={lowPower}
                   onLoaded={modelOk ? onLoaded : onDraftLoaded}
+                  onDetail={modelOk ? onDetail : undefined}
                   onError={setError}
                   onHover={(index, x, y) => setHover({ index, x, y })}
                   onPick={onPick}
@@ -1220,6 +1264,11 @@ export default function App() {
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
                 {COPY.loadingModel}
+              </div>
+            )}
+            {detailNote && modelReady && (
+              <div className="draft-label" role="status" data-testid="detail-failed">
+                {detailNote}
               </div>
             )}
             {noModel && (

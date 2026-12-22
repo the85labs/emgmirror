@@ -262,7 +262,7 @@ test('phone layout: one case per row, no sideways scrolling, accessible', async 
   await expect(cards(page)).toHaveCount(5)
   const boxes = await cards(page).evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON() as DOMRect))
   expect(new Set(boxes.map((b) => Math.round(b.left))).size).toBe(1)
-  for (const b of boxes) expect(b.height).toBeLessThan(160) // compact rows, thumbnail on the left
+  for (const b of boxes) expect(b.height).toBeLessThan(180) // compact rows, thumbnail on the left; ready 3D cases have a second row with "Explain to patient"
   const open = await cards(page).nth(0).locator('a.case-open').boundingBox()
   expect(open!.height).toBeGreaterThanOrEqual(44) // tap target
   await noHorizontalScroll(page)

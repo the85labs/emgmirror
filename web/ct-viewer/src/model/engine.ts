@@ -58,6 +58,11 @@ export interface EngineQuality {
 
 const FAR = 1e3
 
+function disposeItem(it: Item) {
+  for (const m of [it.surface, it.peel, it.pick, it.back.material, it.front.material, it.cap.material]) (m as THREE.Material).dispose()
+  it.mesh.geometry.dispose()
+}
+
 export class ModelEngine {
   readonly renderer: THREE.WebGLRenderer
   readonly camera: THREE.PerspectiveCamera
@@ -102,6 +107,10 @@ export class ModelEngine {
   hovered = -1
   isolated = -1
   aoEnabled = true
+  /** the camera is moving on a device with little graphics power: skip the contact shadows until it rests */
+  moving = false
+  /** items replaced by a finer model, freed after the next frame so their shaders are reused, not rebuilt */
+  private retired: Item[] = []
 
   constructor(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, quality: EngineQuality) {
     this.renderer = renderer
@@ -242,6 +251,7 @@ void main(){
         if (key && !byName.has(key)) byName.set(key, m)
       }
     })
+    this.retired.push(...this.items)
     this.items = []
     this.bounds.makeEmpty()
     structures.forEach((s, index) => {
@@ -533,7 +543,7 @@ void main(){
     r.render(this.opaqueScene, cam)
 
     // 2. ambient occlusion
-    if (this.aoEnabled) {
+    if (this.aoEnabled && !this.moving) {
       this.gtao.render(r, null as unknown as THREE.WebGLRenderTarget, this.rtMain, 0, false)
       this.quad.material = this.gtao.blendMaterial
       this.gtao.blendMaterial.uniforms.intensity.value = 1
@@ -576,6 +586,8 @@ void main(){
 
     // 6. linked-position marker on top
     if (this.marker?.visible) r.render(this.markerScene, cam)
+
+    if (this.retired.length) this.retired.splice(0).forEach(disposeItem)
   }
 
   /**
@@ -652,12 +664,6 @@ void main(){
     this.envTex.dispose()
     this.pmrem.dispose()
     this.ct.uVolume.value?.dispose()
-    for (const it of this.items) {
-      it.surface.dispose()
-      it.peel.dispose()
-      it.pick.dispose()
-      ;(it.cap.material as THREE.Material).dispose()
-      it.mesh.geometry.dispose()
-    }
+    for (const it of [...this.items, ...this.retired]) disposeItem(it)
   }
 }

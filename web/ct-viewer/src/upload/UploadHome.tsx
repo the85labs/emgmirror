@@ -384,6 +384,9 @@ export default function UploadHome({ library = false }: { library?: boolean } = 
               <a className="sample-link" href="/?result=demo/whole-skeleton/">
                 Open the full-body skeletal CT reference
               </a>{' '}
+              <a className="sample-link" href="/?result=demo/whole-skeleton/&mode=explain">
+                Try the patient screen with it
+              </a>{' '}
               (142 labelled bones from real whole-body CT; reference data, not emgmirror inference; elbow coverage is incomplete in the source scan)
             </p>
             <p className="home-try">Works best with thin-slice CT (1–2 mm). The 3D model shows the body parts the scan covers.</p>

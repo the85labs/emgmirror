@@ -63,8 +63,8 @@ test('draft bones show with a persistent label and no measurement tools, then th
   state.status = { ...running, state: 'done', step: 'done' }
   await expect(label).toHaveCount(0, { timeout: 30_000 })
   await page.waitForFunction(() => (window as unknown as { __ctv?: unknown }).__ctv, null, { timeout: 60_000 })
-  // (the final GLB is also read once more to hash the result for the review record)
-  expect([...new Set(state.glb)]).toEqual(['/r/draft/combined_web.glb', '/r/combined_web.glb'])
+  // (the light copy is missing from this stub: the viewer goes on to the full model)
+  expect([...new Set(state.glb)]).toEqual(['/r/draft/combined_web.glb', '/r/combined_first.glb', '/r/combined_web.glb'])
   await expect(page.getByRole('button', { name: 'Measure' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Downloads' })).toBeEnabled()
   await expect(page.getByText(/143 of 143 shown/)).toBeVisible()

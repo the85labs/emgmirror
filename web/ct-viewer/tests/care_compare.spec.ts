@@ -10,7 +10,7 @@ const OUT = path.join(import.meta.dirname, '..', '..', '..', 'docs', 'ct_platfor
 test.use({ serviceWorkers: 'block', viewport: { width: 1400, height: 860 } })
 
 type PaneState = { tab: string; lps: Vec3 | null; win: { centre: number; width: number; preset: string }; modelReady: boolean; linkOk: boolean }
-const pane = (page: Page, side: 'A' | 'B') => page.evaluate((s) => (window as unknown as { __ctvCompare: Record<string, PaneState> }).__ctvCompare[s], side)
+const pane = (page: Page, side: 'A' | 'B') => page.evaluate((s) => (window as unknown as { __ctvCompare?: Record<string, PaneState> }).__ctvCompare?.[s] as PaneState, side)
 const cam = async (page: Page, side: 'A' | 'B') => (await page.getByTestId(`pane-${side}`).getByTestId('model-canvas').getAttribute('data-camera')) ?? ''
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 

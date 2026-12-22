@@ -33,7 +33,10 @@
 .case-status.s-idle { color: #c4cfdf; }
 .case-bar { display: block; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
 .case-bar span { display: block; height: 100%; background: #7eb0ff; }
-.cases-home .case-rename-btn { align-self: flex-start; margin: 2px 6px 8px; padding: 6px 8px; min-height: 36px; border: 0; background: none; color: #9cc2ff; font-weight: 600; font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+.case-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 10px 10px; }
+.case-explain { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 10px; background: #0c5c57; color: #fff; font-weight: 650; text-decoration: none; }
+.case-explain:hover { background: #0f6f69; }
+.cases-home .case-rename-btn { align-self: center; margin: 0; padding: 6px 8px; min-height: 44px; border: 0; background: none; color: #9cc2ff; font-weight: 600; font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
 .case-rename { display: flex; gap: 6px; padding: 4px 10px 10px; }
 .case-rename input { flex: 1; min-width: 0; min-height: 36px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.3); color: #fff; padding: 4px 8px; font: inherit; }
 .cases-home .case-rename button { min-height: 36px; padding: 4px 12px; }
@@ -48,7 +51,13 @@
   .case-thumb { width: 96px; flex: none; aspect-ratio: auto; min-height: 96px; }
   .case-badge { left: 4px; top: 4px; font-size: 11px; padding: 1px 6px; }
   .case-text { padding: 8px 10px; flex: 1; }
-  .cases-home .case-rename-btn { align-self: center; margin: 0 4px 0 0; }
+  .case-card { flex-wrap: wrap; }
+  .case-open { flex: 1 1 100%; }
+  .case-actions { flex: 1 1 100%; padding: 0 10px 8px; }
+  /* without the extra button the row stays as it was: thumbnail, text, Rename */
+  .case-card:not(:has(.case-explain)) { flex-wrap: nowrap; }
+  .case-card:not(:has(.case-explain)) :is(.case-open, .case-actions) { flex: 1 1 auto; }
+  .case-card:not(:has(.case-explain)) .case-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
   .case-rename { position: absolute; inset: auto 0 0 96px; background: #0a1220; padding: 6px; }
   .cases-head .cases-new { flex: 1 1 auto; }
 }

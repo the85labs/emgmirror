@@ -120,10 +120,17 @@ export interface Manifest {
   lps_to_gltf: number[][]
   structures: StructureEntry[]
   /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
-  combined?: { web: string; print?: string }
+  combined?: {
+    web: string
+    /** light copy of `web` for the first picture on screen (display only); older results do not have it */
+    first?: string
+    print?: string
+  }
   volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; ct_small?: string; image?: string }
   /** Content hash of each result file, added by the upload server (DW-2): request `<file>?v=<hash>` (immutable). */
   file_versions?: Record<string, string>
+  /** mesher self-checks; `laterality_inconsistent` names left/right structures found on the wrong side */
+  self_checks?: { laterality_inconsistent?: string[] }
   /** 'volume_only' for results shown as a volume without segmentation or meshes (MR); 'xray_2d' for a single X-ray. */
   kind?: string
   /** X-ray results (`kind: "xray_2d"`): the display image file, its size, and the reference-anatomy note. */
@@ -370,7 +377,7 @@ export function meshSource(m: Manifest | null | undefined): MeshSourceKind {
 }
 
 /** True when the result has a 3D model to show. */
-export function hasModel(m: Manifest | null): m is Manifest & { combined: { web: string; print?: string } } {
+export function hasModel(m: Manifest | null): m is Manifest & { combined: { web: string; first?: string; print?: string } } {
   return !!m && m.kind !== 'volume_only' && typeof m.combined?.web === 'string' && !!m.combined.web
 }
 
