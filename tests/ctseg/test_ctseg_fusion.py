@@ -69,10 +69,15 @@ def test_equal_rank_first_in_plan_wins():
 
 
 def test_refined_vertebrae_may_grow_into_background_but_not_into_organs():
-    total = res("totalsegmentator:total", {"vertebrae_L1": box(0, 2), "liver": box(4, 6)})
+    # same level as the base model (ANN-90: a different level would keep the base level, see
+    # test_ctseg_label_consistency.py)
+    total = res("totalsegmentator:total", {"vertebrae_L2": box(0, 2), "liver": box(4, 6)})
     ref = res("totalsegmentator:vertebrae_pp_refined", {"vertebrae_L2": box(0, 6)})
-    a = arr(fuse([total, ref]))
+    f = fuse([total, ref])
+    a = arr(f)
     assert (a[0:4] == cid("vertebrae_L2")).all() and (a[4:6] == cid("liver")).all()
+    assert f.identity_conflicts == [] and f.label_sources[cid("vertebrae_L2")] == {
+        "totalsegmentator:vertebrae_pp_refined": 144}
 
 
 def test_head_container_does_not_cover_organs():

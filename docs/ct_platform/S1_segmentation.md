@@ -136,6 +136,27 @@ ranks keep the first one in plan order, so the result does not depend on the ord
 Refinement labels carry the flag `part_of:<parent>` (`liver_segment_4` → `part_of:liver`, lung vessels →
 `part_of:lung`), so a viewer or the benchmark can merge them back into the parent.
 
+**Identity check (ANN-90).** Rank decides *which voxels* a model may paint, not *which structure* they are.
+A label that the base model (`total`/`total_mr`) also gives an identity, a vertebra level, a rib number or a
+side, keeps the base model's identity: before another model is painted, each of its labels is compared with the
+base labels of the same family (all vertebrae, all ribs, `femur_left`/`femur_right`, ...) on the same voxels. If
+a different base label holds the majority of that overlap (at least 20 voxels and more than the same label),
+the label is renamed to the base label; its voxels and rank are kept, so a refined shape still refines. Each
+case is listed in `labels.json` `qc.fusion.identity_conflicts` and as a `qc.warnings` line. Why: on the
+held-out TotalSegmentator case s1357 (field of view L2 to sacrum, no ribs) `vertebrae_pp_refined`, which has no
+S1/sacrum class, numbered L2-L5 one level low and, at rank 60, overwrote the base model's correct levels
+(lumbar Dice 0.23-0.53, see `results/ct_bone_accuracy_2026-12-14.md`).
+
+**Scan coverage (ANN-90).** After fusion, skeletal structures whose body region has no evidence in the scan are
+removed (`planning_catalog.json` `coverage`, `emgmirror/ctseg/coverage.py`). Each listed structure has a set
+of allowed regions (generous on purpose: neighbouring regions count, so a bone cut by the scan edge is kept);
+a region has evidence when its planning markers (plus the `coverage.anchors` for shoulder, forearm/hand and
+leg/foot) on *other* structures total at least `region_min_ml` (5 mL), and a structure of at least
+`region_min_ml` is its own evidence. Removed structures are listed in `qc.scan_coverage.removed` (with the
+detected and planning regions), as `qc.warnings` lines and as `removed: outside_scan_coverage` in
+`qc.anatomy_coverage`. Example: on a CT of both hands MOOSE produced foot phalanges, a scapula and a skull of
+0.02-0.05 mL each; they are removed, the hand and forearm bones are kept.
+
 No probabilities are fused in S1. The ranks are a fixed, documented stand-in until per-structure validation
 Dice from the GPU benchmark can rank sources structure by structure.
 
