@@ -148,6 +148,7 @@ def _result_urls(job: str, d: Path) -> list[str]:
 def _api_urls(job: str) -> list[tuple[str, str]]:
     return [("GET", f"/api/jobs/{job}"), ("GET", f"/api/jobs/{job}/series"), ("POST", f"/api/jobs/{job}/start"),
             ("POST", f"/api/jobs/{job}/retry"), ("POST", f"/api/jobs/{job}/xray/confirm"),
+            ("GET", f"/api/jobs/{job}/workspace"), ("PUT", f"/api/jobs/{job}/workspace"),
             ("DELETE", f"/api/jobs/{job}")]
 
 
@@ -274,6 +275,13 @@ def test_delete_ct_job(data, client, tmp_path, monkeypatch):
     for url in urls:
         assert client.get(url, headers=ALICE).status_code == 200, url
     assert (d / "upload.zip").is_file() and (d / "log.txt").is_file()
+    # ANN-85: the doctor's measurements, notes and bookmarks are part of the job and go with it
+    ws = {"version": 1, "annotations": [{"id": "a1", "lps": [1, 2, 3], "text": "doctor note " + job}],
+          "measurements": [{"id": "m1", "kind": "distance", "view": "slices", "points": [[0, 0, 0], [1, 0, 0]]}],
+          "bookmarks": [{"id": "b1", "name": "View", "state": {"tab": "slices"}}]}
+    assert client.put(f"/api/jobs/{job}/workspace", json=ws, headers=ALICE).status_code == 200
+    assert (d / "workspace.json").is_file()
+    assert client.get(f"/api/jobs/{job}/workspace", headers=ALICE).json()["annotations"][0]["lps"] == [1, 2, 3]
     _delete(client, job)
     _assert_gone(client, data, job, [*urls, f"/results/{job}/xray.png"])
 

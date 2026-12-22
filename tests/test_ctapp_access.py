@@ -74,6 +74,8 @@ def _job_urls(job: str) -> list[tuple[str, str]]:
         ("GET", f"/api/jobs/{job}"),
         ("GET", f"/api/jobs/{job}/series"),
         ("PUT", f"/api/jobs/{job}/part?n=0"),
+        ("GET", f"/api/jobs/{job}/workspace"),  # ANN-85: the doctor workspace is owner-only by the same pattern
+        ("PUT", f"/api/jobs/{job}/workspace"),
         ("POST", f"/api/jobs/{job}/start"),
         ("POST", f"/api/jobs/{job}/retry"),
         ("POST", f"/api/jobs/{job}/xray/confirm"),  # ANN-30 AC 1: covered by pattern, whether or not merged yet
