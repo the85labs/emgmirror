@@ -35,6 +35,7 @@ export const COPY = {
         ? 'The 3D shapes come from a public reference dataset, not from automatic processing in this app, and can contain errors. Use them only with the CT images. Measurements are approximate.'
         : 'The 3D shapes can contain errors. Use them only with the CT images. Measurements are approximate.',
   sourceLine: (dataset: string, subject: string) => `Sample data: ${dataset}${subject ? `, case ${subject}` : ''}.`,
+  detailFailed: 'This is the light version of the model. The full detail did not load. Reload the page to try again.',
   loadedIn: (ms: number, tris: number) => `Model ready in ${(ms / 1000).toFixed(1)} s · ${Math.round(tris / 1000)}k triangles.`,
   versionTag: (shortSha: string) => `Version ${shortSha}`,
   versionTitle: (sha: string, built: string) => `Commit ${sha}${built && built !== 'unknown' ? `, built ${built}` : ''}`,

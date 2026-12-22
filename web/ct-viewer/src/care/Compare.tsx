@@ -206,7 +206,8 @@ function ComparePane(p: PaneProps) {
   const [error, setError] = useState<string | null>(null)
   const [opened, setOpened] = useState<Record<Tab, boolean>>({ model: true, volume: false, slices: false })
   const [modelReady, setModelReady] = useState(false)
-  const [sliceStatus, setSliceStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
+  // loading until the slice view says otherwise: its code downloads on demand
+  const [sliceStatus, setSliceStatus] = useState<{ loading: boolean; error?: string }>({ loading: true })
   const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
 
   useEffect(() => {

@@ -4060,7 +4060,8 @@
   }
  ],
  "combined": {
-  "web": "combined_web.glb"
+  "web": "combined_web.glb",
+  "first": "combined_first.glb"
  },
  "volumes": {
   "ct": "ct.nii.gz",

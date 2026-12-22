@@ -9,6 +9,7 @@ Output folder::
     labels.json              copied through (normalised)
     segmentation.seg.dcm     DICOM-SEG (highdicom)
     combined_web.glb         web LOD, meshopt + quantised, one node per structure
+    combined_first.glb       light copy of the web LOD for the first picture on screen (display only)
     combined_print.glb       print LOD, float32
     combined_print.3mf       print LOD, one coloured object per structure (mm)
     structures/<id>_<name>.{glb,stl,3mf}   print LOD per structure
@@ -44,6 +45,7 @@ class PipelineParams:
     print_lod: dec.LodSpec = field(default_factory=lambda: dec.LodSpec(**asdict(dec.PRINT)))
     web_lod: dec.LodSpec = field(default_factory=lambda: dec.LodSpec(**asdict(dec.WEB)))
     web_total_faces: int = 800_000  # budget for combined_web.glb (~4 MB); per-structure budgets scale down to fit
+    first_total_faces: int = 120_000  # budget for combined_first.glb (~0.5 MB), shown until the web LOD is in
     lod_retries: int = 3
     workers: int | None = None  # label-level processes (None = all cores; 1 = in-process)
     limits: qc.GateLimits = field(default_factory=qc.GateLimits)
@@ -194,6 +196,19 @@ def _process_label(lid: int):
     return s, (mp_, mw), rep
 
 
+FIRST_MIN_FACES = 200  # small bones (carpals, phalanges) keep a recognisable shape
+
+
+def first_picture_meshes(meshes: list[trimesh.Trimesh], total_faces: int, max_error_mm: float) -> list[trimesh.Trimesh]:
+    """Light copies of the web meshes, sharing ``total_faces`` in proportion to their size.
+
+    Display only: they fill the screen while ``combined_web.glb`` downloads, and are never measured or exported.
+    """
+    tot = sum(len(m.faces) for m in meshes)
+    scale = min(1.0, total_faces / tot) if tot else 1.0
+    return [dec.simplify(m, max(FIRST_MIN_FACES, int(len(m.faces) * scale)), max_error_mm) for m in meshes]
+
+
 def _log_line(log, lm, lid, r):
     rp, rw = r["print"], r["web"]
     log(f"  {lm.label(lid).name:<28} {r['method']:<12} native {r['native']['n_faces']:>7} print {rp['n_faces']:>7} "
@@ -285,6 +300,9 @@ def run(labels_nii: str | Path, out_dir: str | Path, labels_json: str | Path | N
                    abs(rp["volume_change_pct"]) > p.limits.volume_warn_pct}})
     frame = {"source_affine_index_to_lps": lm.index_to_lps.tolist(), "label_map_shape_zyx": list(lm.array.shape)}
     gltf.write_glb(out / "combined_web.glb", web_nodes, frame, compress=True)
+    first = first_picture_meshes([n.mesh_lps for n in web_nodes], p.first_total_faces, 2.0 * qc.voxel_mm(lm.spacing))
+    gltf.write_glb(out / "combined_first.glb",
+                   [gltf.GltfNode(n.name, m, n.rgb) for n, m in zip(web_nodes, first)], frame, compress=True)
     gltf.write_glb(out / "combined_print.glb", print_nodes, frame)
     export.write_3mf(out / "combined_print.3mf", print3mf)
     timings["export_meshes"] = time.perf_counter() - t
@@ -313,7 +331,8 @@ def run(labels_nii: str | Path, out_dir: str | Path, labels_json: str | Path | N
         "version": 1, "units": "m", "axes": AXES_NOTE, "lps_to_gltf": LPS_TO_GLTF.tolist(),
         "disclaimer": DISCLAIMER, "generator": f"emgmirror.ctmesh {__version__}",
         "structures": structures,
-        "combined": {"web": "combined_web.glb", "print": "combined_print.glb", "print_3mf": "combined_print.3mf"},
+        "combined": {"web": "combined_web.glb", "first": "combined_first.glb", "print": "combined_print.glb",
+                     "print_3mf": "combined_print.3mf"},
         "labels": {"nifti": "labels.nii.gz", "json": "labels.json"},
         "dicom_seg": "segmentation.seg.dcm" if seg_info else None,
         "notes": {

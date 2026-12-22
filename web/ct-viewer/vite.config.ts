@@ -25,6 +25,10 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('@niivue')) return 'niivue'
           if (id.includes('node_modules/three')) return 'three'
+          // React and its helpers get a chunk of their own: left to the bundler they land in the NiiVue chunk,
+          // and every page then downloads the slice viewer before it can start
+          if (/node_modules\/(react|react-dom|scheduler|use-sync-external-store)\//.test(id)) return 'react'
+          if (id.includes('node_modules/fflate')) return 'fflate' // shared by the upload page and NiiVue
           return undefined
         },
       },

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { caseUrl, loadCases, updateCase, type Case } from './api'
 import { prefetchWhenIdle } from '../lib/prefetch'
+import { EXPLAIN, explainUrl } from '../explain/copy'
 import './cases.css'
 
 // ANN-82 (DW-1): "My cases" is the first screen for a signed-in user. Every upload (CT, MRI, X-ray), newest first;
@@ -224,9 +225,16 @@ export default function CaseLibrary({ initial, onNewUpload }: { initial: Case[];
                       <button type="submit">Save</button>
                     </form>
                   ) : (
-                    <button className="case-rename-btn" onClick={() => setRenaming(c.job)} aria-label={`Rename ${title}`}>
-                      Rename
-                    </button>
+                    <div className="case-actions">
+                      {c.state === 'done' && c.kind === 'mesh' && (
+                        <a className="case-explain" href={explainUrl(caseUrl(c))} aria-label={`${EXPLAIN.open}: ${title}`}>
+                          {EXPLAIN.open}
+                        </a>
+                      )}
+                      <button className="case-rename-btn" onClick={() => setRenaming(c.job)} aria-label={`Rename ${title}`}>
+                        Rename
+                      </button>
+                    </div>
                   )}
                 </li>
               )
@@ -236,6 +244,9 @@ export default function CaseLibrary({ initial, onNewUpload }: { initial: Case[];
         <p className="home-try cases-sample">
           <a className="sample-link" href="/?result=demo/whole-skeleton/">
             Open the full-body skeletal CT reference
+          </a>{' '}
+          <a className="sample-link" href="/?result=demo/whole-skeleton/&mode=explain">
+            Try the patient screen with it
           </a>{' '}
           (reference data, not one of your uploads)
         </p>
