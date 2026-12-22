@@ -46,6 +46,9 @@ class FakeBucket:
     def updated(self, key):
         return self.objects[key][1] if key in self.objects else None
 
+    def delete(self, key):
+        self.objects.pop(key, None)
+
     def delete_prefix(self, prefix):
         for k in [k for k in self.objects if k.startswith(prefix)]:
             del self.objects[k]
@@ -170,3 +173,40 @@ def test_from_env(tmp_path):
         storage.from_env(tmp_path, {"CTAPP_STORAGE": "gcs"})
     with pytest.raises(RuntimeError, match="must be"):
         storage.from_env(tmp_path, {"CTAPP_STORAGE": "s3"})
+
+
+def test_a_file_removed_locally_is_removed_from_the_bucket(data, client, tmp_path, bucket, monkeypatch):
+    """E.g. the last share revoked deletes shares.json: after a restart it must not come back from the bucket."""
+    job = _upload(client, _xray_dicom_bytes(tmp_path), "image.dcm")
+    _start(client, job)
+    server._process(job)
+    extra = data / "jobs" / job / "shares.json"
+    extra.write_text('{"grants": [{"grantee": "x"}]}')
+    server._sync(job)
+    assert f"env1/jobs/{job}/shares.json" in bucket.objects
+    extra.unlink()
+    server._sync(job)
+    assert f"env1/jobs/{job}/shares.json" not in bucket.objects
+    _restart(data, bucket, monkeypatch)
+    assert client.get(f"/api/jobs/{job}", headers=ALICE).status_code == 200
+    assert not (data / "jobs" / job / "shares.json").exists()
+
+
+def test_a_change_through_a_job_route_reaches_the_bucket_at_once(data, client, tmp_path, bucket, monkeypatch):
+    """Notes, shares or a confirmed region written by a POST/PUT are mirrored when the request ends."""
+    job = _upload(client, _xray_dicom_bytes(tmp_path), "image.dcm")
+    _start(client, job)
+    server._process(job)
+
+    def _note(job: str):
+        (server.JOBS / job / "workspace.json").write_text("{}")
+        return {"ok": True}
+
+    server.app.add_api_route("/api/jobs/{job}/test-note", _note, methods=["POST"])
+    route = server.app.router.routes.pop()
+    server.app.router.routes.insert(0, route)  # ahead of the static catch-all
+    try:
+        assert client.post(f"/api/jobs/{job}/test-note", headers=ALICE).status_code == 200
+    finally:
+        server.app.router.routes.remove(route)
+    assert f"env1/jobs/{job}/workspace.json" in bucket.objects

@@ -104,6 +104,9 @@ class ObjectStore(Protocol):
     def updated(self, key: str) -> float | None:
         """Upload time of the object (epoch seconds), or None if it does not exist."""
 
+    def delete(self, key: str) -> None:
+        """Remove one object; a missing object is not an error."""
+
     def delete_prefix(self, prefix: str) -> None: ...
 
 
@@ -151,7 +154,8 @@ class MirroredStorage(LocalDiskStorage):
         return super().modified(job) if super().exists(job) else self.bucket.updated(self._key(job, "status.json"))
 
     def sync(self, job: str) -> int:
-        """Upload new or changed files of the job; returns how many were uploaded. Missing folder: nothing."""
+        """Upload new or changed files of the job and remove mirrored files deleted locally since; returns how many
+        objects changed. Missing folder: nothing."""
         d = self.path(job)
         with self._lock:
             seen = self._synced.setdefault(job, {})
@@ -169,6 +173,12 @@ class MirroredStorage(LocalDiskStorage):
                     continue
                 self.bucket.upload(self._key(job, rel), f)
                 seen[rel] = sig
+                n += 1
+            # a file removed locally since it was mirrored (e.g. the last share revoked, a draft discarded) must
+            # not come back from the bucket after a restart
+            for rel in [r for r in seen if not (d / r).is_file()]:
+                self.bucket.delete(self._key(job, rel))
+                del seen[rel]
                 n += 1
             return n
 
@@ -256,6 +266,14 @@ class GcsObjectStore:
     def updated(self, key: str) -> float | None:
         b = self._bucket.get_blob(key)
         return b.updated.timestamp() if b is not None and b.updated else None
+
+    def delete(self, key: str) -> None:
+        from google.api_core.exceptions import NotFound
+
+        try:
+            self._bucket.blob(key).delete()
+        except NotFound:
+            pass
 
     def delete_prefix(self, prefix: str) -> None:
         blobs = list(self._bucket.client.list_blobs(self._bucket, prefix=prefix))
