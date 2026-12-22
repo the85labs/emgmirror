@@ -51,6 +51,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from emgmirror.ctapp import audit, auth, gpu_dispatch, storage
 from emgmirror.ctapp.storage import LocalDiskStorage
@@ -1097,6 +1098,11 @@ async def access_control(request: Request, call_next):
             return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
     response = await call_next(request)
     response.headers.update(_NO_STORE)
+    if (job is not None and request.method not in ("GET", "HEAD", "DELETE") and response.status_code < 400
+            and not path.endswith("/part")):
+        # any change made through a job route (confirmed region, notes, shares, ...) reaches the bucket now, not
+        # at the next status update; upload parts are mirrored once complete, at start
+        await run_in_threadpool(_sync, job)
     action = _audit_action(request.method, path) if job is not None else None
     if action:
         _audit(owner, job, action, status=response.status_code)
