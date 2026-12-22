@@ -53,7 +53,7 @@ jobs:
     name: viewer
     runs-on: ubuntu-24.04
     # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL; the doctor workspace adds ~60 more
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: web/ct-viewer
@@ -67,7 +67,8 @@ jobs:
           cache-dependency-path: web/ct-viewer/package-lock.json
 
       # tests/e2e_upload.spec.ts (ANN-74) starts the real upload server: it needs the package's runtime
-      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose)
+      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose).
+      # tests/latency.spec.ts (ANN-83) meshes a synthetic case, so it needs the mesher's too
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -76,7 +77,7 @@ jobs:
 
       - name: Install upload server dependencies
         working-directory: .
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]" -r requirements-ctmesh.txt
 
       - name: Install dependencies
         run: npm ci
