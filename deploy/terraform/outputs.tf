@@ -10,6 +10,9 @@ output "github_repository_variables" {
     AR_REPO            = google_artifact_registry_repository.ct.repository_id
     STAGING_SERVICE    = google_cloud_run_v2_service.app["staging"].name
     PROD_SERVICE       = google_cloud_run_v2_service.app["production"].name
+    GPU_REGION         = var.gpu_job ? var.gpu_region : ""
+    STAGING_GPU_JOB    = var.gpu_job ? google_cloud_run_v2_job.gpu["staging"].name : ""
+    PROD_GPU_JOB       = var.gpu_job ? google_cloud_run_v2_job.gpu["production"].name : ""
   }
 }
 

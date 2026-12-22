@@ -68,3 +68,51 @@ variable "job_bucket" {
   type        = bool
   default     = false
 }
+
+variable "web_cpu" {
+  description = "vCPUs of each service instance. 8 when the service also segments; with gpu_job = true it only converts uploads and serves the viewer, and 4 is enough."
+  type        = string
+  default     = "8"
+}
+
+variable "web_memory" {
+  description = "Memory of each service instance (8 CPU: 32Gi; 4 CPU with gpu_job: 16Gi)."
+  type        = string
+  default     = "32Gi"
+}
+
+variable "gpu_job" {
+  description = "Run CT segmentation and meshing on a GPU Cloud Run Job per environment (ANN-51). Needs job_bucket = true and approval of the GPU spend."
+  type        = bool
+  default     = false
+}
+
+variable "gpu_region" {
+  description = "Region of the GPU job. asia-south2 (Delhi) offers the RTX PRO 6000; L4 in asia-south1 is invite-only (checked 21 Dec 2026)."
+  type        = string
+  default     = "asia-south2"
+}
+
+variable "gpu_type" {
+  description = "GPU of the job: nvidia-rtx-pro-6000 or nvidia-l4 (where the region offers it)."
+  type        = string
+  default     = "nvidia-rtx-pro-6000"
+}
+
+variable "gpu_cpu" {
+  description = "vCPUs of the GPU job. A full RTX PRO 6000 needs at least 20; an L4 at least 4."
+  type        = string
+  default     = "20"
+}
+
+variable "gpu_memory" {
+  description = "Memory of the GPU job. A full RTX PRO 6000 needs at least 80Gi; an L4 at least 16Gi."
+  type        = string
+  default     = "80Gi"
+}
+
+variable "gpu_timeout" {
+  description = "Longest one scan may run on the GPU job before it is stopped and reported as a timeout."
+  type        = string
+  default     = "3600s"
+}

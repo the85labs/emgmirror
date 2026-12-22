@@ -62,8 +62,31 @@ sign-in). The app side is in place:
   `CTAPP_GCS_PREFIX`): every job and the audit log are mirrored to the bucket after each status update and
   restored on first access after a restart; `DELETE` and the retention sweep remove the bucket copy too.
   Terraform creates one private bucket per environment (no versioning, no soft delete) only with
-  `job_bucket = true`, which awaits founder + Senior PM approval. A job still running at a restart is not
-  resumed.
+  `job_bucket = true`, which awaits founder + Senior PM approval. A job still running on the service at a restart is
+  not resumed (a job on the GPU worker is: see below).
+
+## GPU worker (ANN-51)
+
+With `CTAPP_GPU_JOB=projects/<project>/locations/<region>/jobs/<name>` (and `CTAPP_STORAGE=gcs`), the service
+still receives the upload, converts it and shows the preview, then starts one execution of that Cloud Run Job
+per CT scan (`emgmirror.ctapp.gpu_dispatch`). Only the job id goes in the API call. The execution runs
+`python -m emgmirror.ctapp.gpu_worker` (`CTAPP_ROLE=worker`, `CTAPP_DEVICE=gpu`): it restores the job from the
+bucket, segments and meshes on the GPU with the same code as the service, and mirrors each stage back. The
+viewer's status polls pull the worker's progress and result from the bucket, so the service can scale to zero
+while the GPU works and a restart loses nothing.
+
+- **Delete during the GPU step:** the service leaves an empty marker `deleted/<one-way job ref>` and cancels the
+  execution; the worker also checks the marker before every upload and removes anything that reached the bucket
+  after the delete. A bucket lifecycle rule removes markers after 2 days.
+- **Lost execution:** a scan still running `CTAPP_GPU_DEADLINE_S` (default 4200 s, above the job's 3600 s task
+  timeout) after dispatch is reported as a timeout the user can retry.
+- **Image:** the same Dockerfile with `--build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu130`, tagged
+  `<sha>-gpu`. The release workflow builds it and points the job at it when the repository variables
+  `GPU_REGION` and `STAGING_GPU_JOB` / `PROD_GPU_JOB` are set.
+- **Terraform:** `gpu_job = true` (needs `job_bucket = true`) creates `<service>-gpu` per environment in
+  `gpu_region` (default `asia-south2` Delhi, `nvidia-rtx-pro-6000`, 20 vCPU / 80 GiB, no zonal redundancy, no
+  retries) and lets the runtime account run it with overrides. With the GPU job the service only converts and
+  serves, so `web_cpu = "4"` and `web_memory = "16Gi"` are enough.
 
 The demo result shown by "See a finished example" is the public TotalSegmentator subject s0024
 (CC BY 4.0), staged into `web/ct-viewer/public/demo/` at build time only.

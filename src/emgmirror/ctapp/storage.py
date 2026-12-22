@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Iterator, Protocol
@@ -225,6 +226,48 @@ class MirroredStorage(LocalDiskStorage):
             tmp.rename(d)
             self._synced[job] = seen
             return True
+
+    def refresh(self, job: str) -> int:
+        """Download the objects of a job that another machine (the GPU worker) added or changed since this
+        copy was made: new keys, a different size, and always ``status.json``. Returns how many were
+        downloaded. Files are replaced atomically, so a reader never sees half a file."""
+        d = self.path(job)
+        if not d.is_dir():
+            return 1 if self.restore(job) else 0
+        n = 0
+        with self._lock:
+            seen = self._synced.setdefault(job, {})
+            for key, size in self.bucket.list(self._key(job)):
+                rel = key[len(self._key(job)):]
+                if not rel or rel.endswith("/"):
+                    continue
+                dst = (d / rel).resolve()
+                if d.resolve() not in dst.parents:
+                    continue
+                if rel != "status.json" and dst.is_file() and dst.stat().st_size == size:
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                part = dst.with_name(dst.name + ".part.tmp")
+                self.bucket.download(key, part)
+                part.replace(dst)
+                stt = dst.stat()
+                seen[rel] = (stt.st_size, stt.st_mtime_ns)  # not uploaded back by the next sync
+                n += 1
+        return n
+
+    def mark_deleted(self, ref: str) -> None:
+        """Leave an empty marker ``{prefix}deleted/{ref}`` (``ref`` is the one-way ``auth.job_ref``, so it does
+        not name the job) telling a GPU worker still running the job to stop and remove anything it uploads
+        after the delete. The bucket's lifecycle rule removes markers after a day or two."""
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "marker"
+            empty.write_bytes(b"")
+            self.bucket.upload(f"{self.prefix}deleted/{ref}", empty)
+
+    def gone(self, job: str, ref: str) -> bool:
+        """True when the job was deleted: its marker exists, or its status is no longer in the bucket."""
+        return (self.bucket.read_bytes(f"{self.prefix}deleted/{ref}") is not None
+                or self.bucket.read_bytes(self._key(job, "status.json")) is None)
 
     def delete(self, job: str) -> None:
         super().delete(job)

@@ -25,6 +25,9 @@ locals {
     staging    = { name = var.staging_service, min = var.staging_min_instances, protect = false }
     production = { name = var.prod_service, min = var.prod_min_instances, protect = true }
   }
+  gpu_job_ids = {
+    for k, v in local.services : k => "projects/${var.project_id}/locations/${var.gpu_region}/jobs/${v.name}-gpu"
+  }
   subject = {
     staging    = "repo:${var.github_repository}:environment:staging"
     production = "repo:${var.github_repository}:environment:production"
@@ -103,18 +106,22 @@ resource "google_cloud_run_v2_service" "app" {
       }
       resources {
         limits = {
-          cpu    = "8"
-          memory = "32Gi"
+          cpu    = var.web_cpu
+          memory = var.web_memory
         }
         cpu_idle          = false # --no-cpu-throttling: the worker runs after the upload request returns
         startup_cpu_boost = true
       }
       dynamic "env" {
         # ANN-30 AC 11: jobs mirrored to this environment's bucket survive a restart or redeploy
-        for_each = var.job_bucket ? {
-          CTAPP_STORAGE    = "gcs"
-          CTAPP_GCS_BUCKET = google_storage_bucket.jobs[each.key].name
-        } : {}
+        for_each = merge(
+          var.job_bucket ? {
+            CTAPP_STORAGE    = "gcs"
+            CTAPP_GCS_BUCKET = google_storage_bucket.jobs[each.key].name
+          } : {},
+          # ANN-51: CT segmentation and meshing run on this environment's GPU job
+          var.gpu_job ? { CTAPP_GPU_JOB = local.gpu_job_ids[each.key] } : {},
+        )
         content {
           name  = env.key
           value = env.value
@@ -276,6 +283,17 @@ resource "google_storage_bucket" "jobs" {
     retention_duration_seconds = 0
   }
 
+  # ANN-51: the empty stop markers a delete leaves for a running GPU worker (deleted/<one-way ref>)
+  lifecycle_rule {
+    condition {
+      age            = 2
+      matches_prefix = ["deleted/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
@@ -285,4 +303,91 @@ resource "google_storage_bucket_iam_member" "runtime_jobs" {
   bucket = each.value.name
   role   = "roles/storage.objectUser"
   member = google_service_account.runtime.member
+}
+
+# ---- GPU worker (ANN-51). Off until approved: set gpu_job = true (needs job_bucket = true).
+# One Cloud Run Job per environment. The service starts one execution per CT scan (gpu_dispatch.py), passing only
+# the job id; the worker reads the scan from the bucket and writes the result back. Billed only while it runs.
+
+resource "google_cloud_run_v2_job" "gpu" {
+  for_each = var.gpu_job ? local.services : {}
+
+  project             = var.project_id
+  location            = var.gpu_region
+  name                = "${each.value.name}-gpu"
+  deletion_protection = each.value.protect
+
+  template {
+    task_count = 1
+    template {
+      service_account               = google_service_account.runtime.email
+      max_retries                   = 0 # a failed scan is reported to the user; they retry
+      timeout                       = var.gpu_timeout
+      gpu_zonal_redundancy_disabled = true # required for GPU jobs
+      node_selector {
+        accelerator = var.gpu_type
+      }
+      containers {
+        image   = local.placeholder_image
+        command = ["python", "-m", "emgmirror.ctapp.gpu_worker"]
+        resources {
+          limits = {
+            cpu              = var.gpu_cpu
+            memory           = var.gpu_memory
+            "nvidia.com/gpu" = "1"
+          }
+        }
+        dynamic "env" {
+          for_each = {
+            CTAPP_ROLE       = "worker"
+            CTAPP_DEVICE     = "gpu"
+            CTAPP_STORAGE    = "gcs"
+            CTAPP_GCS_BUCKET = google_storage_bucket.jobs[each.key].name
+          }
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.job_bucket
+      error_message = "gpu_job = true needs job_bucket = true: the scan reaches the GPU worker through the bucket."
+    }
+    # the release workflow owns the image and the commit-sha label
+    ignore_changes = [
+      template[0].template[0].containers[0].image,
+      labels,
+      client,
+      client_version,
+    ]
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+# the service (runtime account) may start executions with the job id override, and cancel them on delete
+resource "google_cloud_run_v2_job_iam_member" "runtime_runs_gpu" {
+  for_each = google_cloud_run_v2_job.gpu
+
+  project  = var.project_id
+  location = each.value.location
+  name     = each.value.name
+  role     = "roles/run.jobsExecutorWithOverrides"
+  member   = google_service_account.runtime.member
+}
+
+# the release workflow points each environment's GPU job at the commit it deploys
+resource "google_cloud_run_v2_job_iam_member" "deploy_updates_gpu" {
+  for_each = google_cloud_run_v2_job.gpu
+
+  project  = var.project_id
+  location = each.value.location
+  name     = each.value.name
+  role     = "roles/run.developer"
+  member   = google_service_account.deploy[each.key].member
 }

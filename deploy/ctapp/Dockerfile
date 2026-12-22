@@ -1,4 +1,5 @@
-# Upload a CT, get a 3D model: one container (viewer + API + CPU worker).
+# Upload a CT, get a 3D model: one container (viewer + API + CPU worker). With TORCH_INDEX set to a CUDA build,
+# the same image is the GPU worker (python -m emgmirror.ctapp.gpu_worker, deploy/terraform gpu_job).
 # Research use, not for diagnosis or surgical planning.
 
 # ---- web viewer
@@ -22,9 +23,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libxrender1 libgomp1 build-essential \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-# torch and torchvision must come from the same (CPU) build, or torchvision ops fail at import
+# torch and torchvision must come from the same build, or torchvision ops fail at import. CPU for the web
+# service; the GPU worker image (ANN-51) is built with TORCH_INDEX=https://download.pytorch.org/whl/cu130.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir "torch==2.14.1" "torchvision==0.29.1" \
-      --index-url https://download.pytorch.org/whl/cpu \
+      --index-url "${TORCH_INDEX}" \
     && python -c "import torch, torchvision.ops"
 COPY requirements-ctseg.txt requirements-ctmesh.txt ./
 RUN grep -v -E "^\s*(moosez|torch|torchvision)" requirements-ctseg.txt > req-seg.txt \
