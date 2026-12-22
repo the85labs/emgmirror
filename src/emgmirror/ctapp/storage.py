@@ -70,6 +70,13 @@ class LocalDiskStorage:
         except (OSError, ValueError):
             return {}
 
+    def read_file(self, job: str, rel: str) -> bytes | None:
+        """A small file of the job (e.g. ``summary.json``), or None. Does not restore the whole job."""
+        f = (self.path(job) / rel).resolve()
+        if self.path(job).resolve() not in f.parents or not f.is_file():
+            return None
+        return f.read_bytes()
+
     def modified(self, job: str) -> float | None:
         try:
             return self.path(job).stat().st_mtime
@@ -150,6 +157,13 @@ class MirroredStorage(LocalDiskStorage):
             return json.loads(raw) if raw else {}
         except ValueError:
             return {}
+
+    def read_file(self, job: str, rel: str) -> bytes | None:
+        if super().exists(job):
+            return super().read_file(job, rel)
+        if rel.startswith("/") or ".." in rel.split("/"):
+            return None
+        return self.bucket.read_bytes(self._key(job, rel))
 
     def modified(self, job: str) -> float | None:
         return super().modified(job) if super().exists(job) else self.bucket.updated(self._key(job, "status.json"))

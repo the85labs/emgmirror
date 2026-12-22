@@ -210,3 +210,18 @@ def test_a_change_through_a_job_route_reaches_the_bucket_at_once(data, client, t
     finally:
         server.app.router.routes.remove(route)
     assert f"env1/jobs/{job}/workspace.json" in bucket.objects
+
+
+def test_small_files_are_read_from_the_bucket_without_restoring_the_job(data, client, tmp_path, bucket, monkeypatch):
+    """A case list after a restart reads each job's summary, not its scan."""
+    job = _upload(client, _xray_dicom_bytes(tmp_path), "image.dcm")
+    _start(client, job)
+    server._process(job)
+    (data / "jobs" / job / "summary.json").write_text('{"kind": "xray"}')
+    server._sync(job)
+    _restart(data, bucket, monkeypatch)
+    store = server._storage()
+    assert list(store.list_jobs()) == [job]
+    assert store.read_file(job, "summary.json") == b'{"kind": "xray"}'
+    assert store.read_file(job, "../other/status.json") is None
+    assert not (data / "jobs" / job).exists()  # nothing downloaded but the one file
