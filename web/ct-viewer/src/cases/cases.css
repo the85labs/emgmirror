@@ -1,0 +1,54 @@
+/* ---------------------------------------------------------------- case library (ANN-82) */
+.cases-main { flex: 1; width: min(1180px, calc(100% - 32px)); margin: 0 auto; padding: 8px 0 40px; display: flex; flex-direction: column; gap: 14px; }
+.cases-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.cases-home h1 { font-size: clamp(26px, 3.6vw, 36px); text-align: left; }
+.cases-home .cases-new { font-size: 15px; }
+.cases-search { position: relative; }
+.cases-search input { width: 100%; min-height: 44px; padding: 10px 40px 10px 14px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(255, 255, 255, 0.06); color: #f2f6fc; font: inherit; font-size: 15px; }
+.cases-search input::placeholder { color: #9aa8bd; }
+.cases-search input:focus { outline: 2px solid #7eb0ff; outline-offset: 1px; }
+.cases-search kbd { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 5px; padding: 0 6px; font-size: 12px; color: #c4cfdf; }
+.cases-count { margin: 0; color: #a7b4c8; font-size: 13px; min-height: 1em; }
+.cases-none, .cases-empty p { color: #c4cfdf; margin: 0; }
+.cases-empty { padding: 28px 24px; border-radius: 16px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+.cases-empty h2 { margin: 0; font-size: 20px; }
+.case-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+.case-card { position: relative; border-radius: 14px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.13); overflow: hidden; display: flex; flex-direction: column; }
+.case-card:hover { border-color: rgba(126, 176, 255, 0.7); }
+.case-open { color: inherit; text-decoration: none; display: flex; flex-direction: column; flex: 1; min-height: 44px; }
+.case-open:focus-visible { outline: 3px solid #7eb0ff; outline-offset: -3px; border-radius: 14px; }
+.case-thumb { position: relative; display: block; aspect-ratio: 4 / 3; background: #000; }
+.case-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.case-thumb-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #6f7d92; font-weight: 700; font-size: 18px; }
+.case-badge { position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 750; background: #dbe7fb; color: #0d1726; }
+.case-badge.m-MR { background: #e3dcfb; }
+.case-badge.m-XR { background: #fbe6c8; }
+.case-text { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px 4px; min-width: 0; }
+.case-title { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.case-meta, .case-date { color: #b4c0d2; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.case-status { margin-top: 4px; font-size: 13px; font-weight: 650; display: flex; flex-direction: column; gap: 4px; }
+.case-status.s-ready { color: #a8e6bd; }
+.case-status.s-busy { color: #bcd4ff; }
+.case-status.s-failed { color: #ffb4b4; }
+.case-status.s-idle { color: #c4cfdf; }
+.case-bar { display: block; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+.case-bar span { display: block; height: 100%; background: #7eb0ff; }
+.cases-home .case-rename-btn { align-self: flex-start; margin: 2px 6px 8px; padding: 6px 8px; min-height: 36px; border: 0; background: none; color: #9cc2ff; font-weight: 600; font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+.case-rename { display: flex; gap: 6px; padding: 4px 10px 10px; }
+.case-rename input { flex: 1; min-width: 0; min-height: 36px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.3); color: #fff; padding: 4px 8px; font: inherit; }
+.cases-home .case-rename button { min-height: 36px; padding: 4px 12px; }
+.cases-sample { margin-top: 8px; }
+.home-back { color: #9cc2ff; font-weight: 600; }
+
+/* phone: one case per row, thumbnail on the left */
+@media (max-width: 560px) {
+  .case-grid { grid-template-columns: 1fr; gap: 10px; }
+  .case-card { flex-direction: row; align-items: stretch; }
+  .case-open { flex-direction: row; min-width: 0; }
+  .case-thumb { width: 96px; flex: none; aspect-ratio: auto; min-height: 96px; }
+  .case-badge { left: 4px; top: 4px; font-size: 11px; padding: 1px 6px; }
+  .case-text { padding: 8px 10px; flex: 1; }
+  .cases-home .case-rename-btn { align-self: center; margin: 0 4px 0 0; }
+  .case-rename { position: absolute; inset: auto 0 0 96px; background: #0a1220; padding: 6px; }
+  .cases-head .cases-new { flex: 1 1 auto; }
+}

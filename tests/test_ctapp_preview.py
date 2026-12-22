@@ -101,7 +101,8 @@ def test_preview_is_published_before_segmentation(job_dir, monkeypatch):
     assert st["preview"]["file"] == "preview.json"
     assert st["preview"]["url"] == f"/results/{JOB}/"
     assert st["preview"]["seconds"] >= 0
-    assert seen["files"] == ["ct.nii.gz", "ct_render.nii.gz", "preview.json"]  # no manifest.json yet
+    # no manifest.json yet; thumb.png is the case library's picture (ANN-82), made with the preview
+    assert seen["files"] == ["ct.nii.gz", "ct_render.nii.gz", "preview.json", "thumb.png"]
 
     p = seen["preview"]
     assert p["version"] == 1 and p["stage"] == "preview" and p["modality"] == "CT"
