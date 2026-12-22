@@ -121,6 +121,12 @@ export default function App() {
   const [detailNote, setDetailNote] = useState<string | null>(null)
   /** the full model is in place (or will not come): nothing else needs the network first */
   const [detailDone, setDetailDone] = useState(false)
+  /** opens when the full model may use the network: not while the user waits for the volume or the slices */
+  const [detailGate] = useState(() => {
+    let open = () => {}
+    const promise = new Promise<void>((r) => (open = r))
+    return { promise, open }
+  })
   const [volume, setVolume] = useState<VolumeResult | null>(null)
   const [fullVolume, setFullVolume] = useState<VolumeResult | null>(null)
   const [bounds, setBounds] = useState<THREE.Box3 | null>(null)
@@ -423,7 +429,7 @@ export default function App() {
     if (!hasModel(manifest)) return
     // the light model goes first on the network; the hash needs the full one
     const { first, web } = manifest.combined
-    ;(first ? fetchBuffer(versioned(base, first, manifest.file_versions)).catch(() => undefined) : Promise.resolve(undefined))
+    ;(first ? detailGate.promise : Promise.resolve())
       .then(() => modelHash(join(base, 'manifest.json'), versioned(base, web, manifest.file_versions)))
       .then((h) => setRecord(loadRecord(h)))
       .catch(() => setRecord(null))
@@ -632,6 +638,10 @@ export default function App() {
   }
   // remember opened uploads (prefetch source) and, once this case is on screen, prefetch the next ones
   const firstFrame = modelReady || (!!volStatus.ms && !volStatus.loading)
+  useEffect(() => {
+    const busy = (tab === 'volume' && !(volStatus.ms && !volStatus.loading) && !volStatus.error) || (tab === 'slices' && sliceStatus.loading && sliceMode !== 'oblique')
+    if (modelReady && !busy) detailGate.open()
+  }, [modelReady, tab, volStatus, sliceStatus, sliceMode, detailGate])
   // the slice viewer is the largest part of the app: fetch its code once the first view is on screen, not before
   useEffect(() => {
     if (firstFrame && (detailDone || !manifest?.combined?.first)) void import('./slices/SliceView').catch(() => undefined)
@@ -676,8 +686,8 @@ export default function App() {
   // DW-2: start downloading the model as soon as the manifest names it (the 3D view reads the same download)
   useEffect(() => {
     if (!glbUrl) return
-    if (firstUrl) fetchBuffer(firstUrl).catch(() => undefined).then(() => fetchBuffer(glbUrl)).catch(() => undefined)
-    else fetchBuffer(glbUrl).catch(() => undefined)
+    // with a light copy, only that one: the view fetches the full model once the light one is on screen
+    fetchBuffer(firstUrl ?? glbUrl).catch(() => undefined)
   }, [glbUrl, firstUrl])
   // the full-quality pass failed: the draft's structures leave with it (the failure panel explains what happened)
   useEffect(() => {
@@ -1214,6 +1224,7 @@ export default function App() {
                   key={manifest ? 'final' : 'draft'}
                   glbUrl={glbUrl!}
                   firstUrl={firstUrl}
+                  detailGate={detailGate.promise}
                   structures={structures}
                   states={effStates}
                   volume={volume}

@@ -33,6 +33,8 @@ export interface ModelViewProps {
   glbUrl: string
   /** a light copy of the same model: shown first, then replaced by `glbUrl` without moving the camera */
   firstUrl?: string | null
+  /** with a light copy on screen, the full model waits for this before it downloads */
+  detailGate?: Promise<void>
   structures: Structure[]
   states: StructureState[]
   volume: VolumeResult | null
@@ -150,7 +152,11 @@ function Scene(props: ModelViewProps & { keep: Keep }) {
     void (async () => {
       const first = props.firstUrl && props.firstUrl !== props.glbUrl ? await loadGlb(props.firstUrl).catch(() => null) : null
       if (cancelled) return
-      if (first) await show(first)
+      if (first) {
+        await show(first)
+        await props.detailGate
+      }
+      if (cancelled) return
       try {
         const root = await loadGlb(props.glbUrl)
         if (cancelled) return
