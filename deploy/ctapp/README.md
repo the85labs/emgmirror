@@ -57,8 +57,13 @@ sign-in). The app side is in place:
 - **Audit log:** `CTAPP_DATA/audit.log`, append-only JSON lines (owner hash, one-way job reference, action,
   time; no image-derived data). `CTAPP_KEEP_CONSENT_AFTER_DELETE=1` keeps a minimal consent line after a delete
   (pending regulatory; default off: the consent record is deleted with the job).
-- **Storage:** `emgmirror.ctapp.storage` (local disk today). Persistent object storage awaits founder +
-  Senior PM approval; until then jobs do not survive a redeploy.
+- **Storage:** `emgmirror.ctapp.storage`, chosen by `CTAPP_STORAGE`. `local` (default): jobs live on the
+  instance's disk and do not survive a redeploy. `gcs` with `CTAPP_GCS_BUCKET` (an existing bucket, optional
+  `CTAPP_GCS_PREFIX`): every job and the audit log are mirrored to the bucket after each status update and
+  restored on first access after a restart; `DELETE` and the retention sweep remove the bucket copy too.
+  Terraform creates one private bucket per environment (no versioning, no soft delete) only with
+  `job_bucket = true`, which awaits founder + Senior PM approval. A job still running at a restart is not
+  resumed.
 
 The demo result shown by "See a finished example" is the public TotalSegmentator subject s0024
 (CC BY 4.0), staged into `web/ct-viewer/public/demo/` at build time only.
@@ -69,6 +74,6 @@ The demo result shown by "See a finished example" is the public TotalSegmentator
   meshing speed fix.
 - Peripheral-bone extension is unavailable in the hosted image because `moosez` is excluded. No hairline
   fracture detection model is integrated; the finding-analysis result is `not_scheduled`.
-- Jobs and results live on the instance's temporary disk; a redeploy or restart deletes them. One
-  instance only (`--max-instances 1`).
+- Without `CTAPP_STORAGE=gcs`, jobs and results live on the instance's temporary disk; a redeploy or restart
+  deletes them. One instance only (`--max-instances 1`): the job queue is in memory.
 - `--min-instances 1` keeps the demo fast but bills continuously; set it to 0 after demos.

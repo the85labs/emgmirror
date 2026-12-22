@@ -16,6 +16,7 @@ locals {
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "run.googleapis.com",
+    "storage.googleapis.com",
     "sts.googleapis.com",
   ]
   # The release workflow runs on this placeholder until its first deploy replaces the image.
@@ -107,6 +108,17 @@ resource "google_cloud_run_v2_service" "app" {
         }
         cpu_idle          = false # --no-cpu-throttling: the worker runs after the upload request returns
         startup_cpu_boost = true
+      }
+      dynamic "env" {
+        # ANN-30 AC 11: jobs mirrored to this environment's bucket survive a restart or redeploy
+        for_each = var.job_bucket ? {
+          CTAPP_STORAGE    = "gcs"
+          CTAPP_GCS_BUCKET = google_storage_bucket.jobs[each.key].name
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
       startup_probe {
         http_get {
@@ -242,4 +254,35 @@ resource "google_service_account_iam_member" "act_as_runtime" {
   service_account_id = google_service_account.runtime.name
   role               = "roles/iam.serviceAccountUser"
   member             = each.value.member
+}
+
+# ---- Persistent job storage (ANN-30 AC 11). Off until founder + Senior PM approve: set job_bucket = true.
+
+resource "google_storage_bucket" "jobs" {
+  for_each = var.job_bucket ? local.services : {}
+
+  project                     = var.project_id
+  name                        = "${var.project_id}-${each.value.name}-jobs"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+
+  # a delete must really remove the upload (ANN-30 AC 6/8): no object versions and no soft-delete copies
+  versioning {
+    enabled = false
+  }
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket_iam_member" "runtime_jobs" {
+  for_each = google_storage_bucket.jobs
+
+  bucket = each.value.name
+  role   = "roles/storage.objectUser"
+  member = google_service_account.runtime.member
 }
