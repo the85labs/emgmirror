@@ -1,7 +1,9 @@
 """Who is asking: identity for the upload app (ANN-30).
 
-The identity provider is a pending founder decision, so sign-in itself is delegated to an authenticating reverse
-proxy (oauth2-proxy, Google IAP, Cloud Run IAP, ...). This module only reads the identity the proxy asserts.
+Two ways to sign in. ``CTAPP_AUTH=session`` (chosen for the launch): doctors sign in with Google Identity
+Platform and the server keeps a signed session cookie, see ``session.py``. ``CTAPP_AUTH=proxy`` (the default): sign-in
+is delegated to an authenticating reverse proxy (oauth2-proxy, Google IAP, ...) and this module reads the identity
+the proxy asserts, as described below.
 
 Production (the default)
     The user's identity is the e-mail address in a trusted request header set by the proxy:
@@ -109,7 +111,15 @@ def proxy_secret_ok(headers) -> bool:
 
 
 def identity(headers) -> str | None:
-    """The signed-in user's identity (an e-mail address), or ``None`` (401)."""
+    """The signed-in user's identity (an e-mail address), or ``None`` (401).
+
+    With ``CTAPP_AUTH=session`` it comes only from the signed session cookie (``session.py``); proxy headers are
+    then ignored, because nothing in front of the app would strip a forged one."""
+    from emgmirror.ctapp import session  # noqa: PLC0415 - avoids an import cycle at module load
+
+    if session.enabled():
+        user = session.identity_from_headers(headers)
+        return user or (DEV_USER if dev_mode() else None)
     if not proxy_secret_ok(headers):
         return None
     user = _identity_from_headers(headers)

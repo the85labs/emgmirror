@@ -57,6 +57,14 @@ sign-in). The app side is in place:
 - **Audit log:** `CTAPP_DATA/audit.log`, append-only JSON lines (owner hash, one-way job reference, action,
   time; no image-derived data). `CTAPP_KEEP_CONSENT_AFTER_DELETE=1` keeps a minimal consent line after a delete
   (pending regulatory; default off: the consent record is deleted with the job).
+- **Doctor sign-in (`CTAPP_AUTH=session`):** `/signin.html` signs doctors in with Google, Microsoft or an e-mail
+  link through Google Identity Platform; `POST /api/session` verifies the ID token on the server and sets a signed
+  `HttpOnly`/`Secure` session cookie. Settings: `CTAPP_SESSION_SECRET` (32+ random characters, from Secret
+  Manager), `CTAPP_FIREBASE_PROJECT_ID`, `CTAPP_FIREBASE_API_KEY`, `CTAPP_FIREBASE_AUTH_DOMAIN`, optional
+  `CTAPP_SIGNIN_PROVIDERS` (default `google,microsoft,email`), `CTAPP_SESSION_HOURS` (default 12) and
+  `CTAPP_ALLOWED_EMAILS` (invite-only pilot: addresses or `@domain`). In this mode proxy identity headers are
+  ignored. One-time console setup: enable Identity Platform, turn on the Google, Microsoft and Email-link
+  providers, and add the app's domain to the authorised domains.
 - **Storage:** `emgmirror.ctapp.storage` (local disk today). Persistent object storage awaits founder +
   Senior PM approval; until then jobs do not survive a redeploy.
 

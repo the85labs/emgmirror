@@ -52,7 +52,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp import audit, auth, session
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -87,6 +87,7 @@ work: "queue.Queue[str]" = queue.Queue()
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app):
+    session.check_config()
     _refuse_dev_on_public_host()
     _warn_dev_tunnel()
     yield
@@ -1199,6 +1200,57 @@ async def xray_confirm(job: str, request: Request):
     return {"job": job, "xray_confirmed": entry}
 
 
+# ------------------------------------------------------------------ doctor sign-in (CTAPP_AUTH=session)
+def _same_origin(request: Request) -> bool:
+    """A browser sign-in post must come from this site (no cross-site login)."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return True  # not a browser cross-site request (fetch from the same page always sends Origin on POST)
+    return origin.rstrip("/") == f"{request.url.scheme}://{request.url.netloc}" or origin.rstrip("/") == (
+        f"https://{request.headers.get('x-forwarded-host') or request.url.netloc}")
+
+
+@app.post("/api/session")
+async def sign_in(request: Request):
+    """Exchange an Identity Platform ID token for the session cookie. Body: ``{"id_token": "..."}``."""
+    if not session.enabled():
+        raise HTTPException(404, "not found")
+    if not _same_origin(request):
+        return JSONResponse({"detail": "Sign in from this site."}, 403, headers=_NO_STORE)
+    try:
+        body = await request.json()
+        token = body.get("id_token") if isinstance(body, dict) else None
+    except ValueError:
+        token = None
+    if not isinstance(token, str) or not token or len(token) > 8192:
+        return JSONResponse({"detail": "Missing sign-in token."}, 400, headers=_NO_STORE)
+    try:
+        email = session.verify_id_token(token)
+    except session.SignInError as e:
+        return JSONResponse({"detail": str(e)}, e.status, headers=_NO_STORE)
+    value, exp = session.make_cookie_value(email)
+    response = JSONResponse({"signed_in": True, "email": email, "expires": exp}, headers=_NO_STORE)
+    session.set_cookie(response, value, exp)
+    _audit(auth.owner_id(email), "-", "sign-in")
+    return response
+
+
+@app.get("/api/session")
+def who_am_i(request: Request):
+    user = auth.identity(request.headers)
+    return JSONResponse({"signed_in": user is not None, "email": user}, headers=_NO_STORE)
+
+
+@app.delete("/api/session")
+def sign_out(request: Request):
+    user = auth.identity(request.headers)
+    response = JSONResponse({"signed_in": False}, headers=_NO_STORE)
+    session.clear_cookie(response)
+    if user:
+        _audit(auth.owner_id(user), "-", "sign-out")
+    return response
+
+
 @app.get("/api/config")
 def public_config():
     """Public settings the UI words its copy from: retention statements come only from here (AC 12).
@@ -1209,7 +1261,8 @@ def public_config():
     return {
         "retention_days": retention_days(),
         "sweep_interval_s": sweep_interval_s(),
-        "auth": "dev" if auth.dev_mode() else "proxy",
+        "auth": "dev" if auth.dev_mode() else ("session" if session.enabled() else "proxy"),
+        "signin": session.public_config(),
         "keep_consent_after_delete": keep_consent_after_delete(),
         # ANN-77 notice: words ``retention_days`` above (the one retention value) and shows this contact
         "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
