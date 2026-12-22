@@ -111,7 +111,10 @@ def segment(input_path: Path | str, out_dir: Path | str, cfg: SegConfig | None =
             model_input, image_ref = input_path, "input"
 
         disable_totalseg_usage_stats(cfg.totalseg_home)
-        runner = runner or DefaultRunner(cfg.fast, cfg.device, cfg.totalseg_home, cfg.weights_dir, work)
+        from .hw import resolve_device
+        run_device = resolve_device(cfg.device)  # "auto" -> gpu (CUDA) when available, else cpu
+        say(f"device: {run_device} (requested {cfg.device})")
+        runner = runner or DefaultRunner(cfg.fast, run_device, cfg.totalseg_home, cfg.weights_dir, work)
         is_mr = scan.modality == "MR"
         base = "totalsegmentator:total_mr" if is_mr else "totalsegmentator:total"
         body = "totalsegmentator:body_mr" if is_mr else "totalsegmentator:body"
@@ -310,6 +313,7 @@ def segment(input_path: Path | str, out_dir: Path | str, cfg: SegConfig | None =
                       "size": list(scan.original_size or scan.size),
                       "spacing": list(scan.original_spacing or scan.spacing)},
             "settings": cfg.to_dict(),
+            "device_resolved": run_device,
             "plan": plan.to_dict(),
             "models": runs,
             "build": cfg.build,

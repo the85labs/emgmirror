@@ -27,7 +27,8 @@ def _parser() -> argparse.ArgumentParser:
                    "weights, intended-use structures only (docs/ct_platform/REGULATORY_PATH.md)")
     r.add_argument("--profile", choices=PROFILES)
     r.add_argument("--fast", action="store_true", default=None, help="3 mm TotalSegmentator models where available")
-    r.add_argument("--device", choices=("cpu", "gpu", "mps"))
+    r.add_argument("--device", choices=("auto", "cpu", "gpu", "mps"),
+                   help="auto (research default): CUDA GPU when torch sees one, else CPU")
     r.add_argument("--modality", choices=("auto", "ct", "mr"))
     r.add_argument("--tasks", help="comma-separated subtasks instead of region selection ('' for none)")
     r.add_argument("--no-moose", action="store_true")

@@ -115,6 +115,9 @@ class TotalSegmentatorRunner:
         report = None
         if self.report_dir is not None:
             report = Path(self.report_dir) / f"totalsegmentator_{task}.json"
+        from .hw import cuda_peak_mib, cuda_peak_reset
+        if self.device == "gpu":
+            cuda_peak_reset()
         t0 = time.time()
         out = Path(workdir) / f"ts_{task}.nii.gz"
         totalsegmentator(str(image_path), str(out), ml=True, task=task, fast=fast, device=self.device,
@@ -123,6 +126,8 @@ class TotalSegmentatorRunner:
         allowlist.check_weights_dir(os.environ.get("TOTALSEG_WEIGHTS_PATH"))  # nothing unexpected downloaded
         lab = _onto(sitk.ReadImage(str(out)), image)
         meta = {"task": task, "fast": fast, "device": self.device}
+        if self.device == "gpu":
+            meta["cuda_max_mem_mib"] = cuda_peak_mib()
         if report and report.exists():
             meta["report"] = report.name
         return ModelResult(source, lab, ontology.classes(source), seconds, meta)
@@ -141,12 +146,18 @@ class MooseRunner:
         allowlist.allowed(source)
         from moosez import moose  # optional dependency
 
+        from .hw import cuda_peak_mib, cuda_peak_reset
+        if self.device == "cuda":
+            cuda_peak_reset()
         t0 = time.time()
         out_dir = Path(tempfile.mkdtemp(prefix=f"moose_{model}_", dir=workdir))
         files, models = moose(str(image_path), [model], str(out_dir), self.device)
         seconds = time.time() - t0
         lab = _onto(sitk.ReadImage(str(files[-1])), image)
-        return ModelResult(source, lab, ontology.classes(source), seconds, {"model": model, "device": self.device})
+        meta = {"model": model, "device": self.device}
+        if self.device == "cuda":
+            meta["cuda_max_mem_mib"] = cuda_peak_mib()
+        return ModelResult(source, lab, ontology.classes(source), seconds, meta)
 
 
 class DefaultRunner:

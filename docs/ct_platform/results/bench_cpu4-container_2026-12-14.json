@@ -1,0 +1,131 @@
+{
+ "schema_version": 1,
+ "tool": "scripts/bench_pipeline.py",
+ "date": "2026-12-14",
+ "mode": "cpu-smoke",
+ "device_requested": "cpu",
+ "device_resolved": "cpu",
+ "hardware": {
+  "host": "vm",
+  "platform": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+  "python": "3.13.18",
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 4,
+  "ram_gb": 15.7,
+  "torch": "2.14.1+cpu",
+  "torch_cuda": null,
+  "cudnn": null,
+  "cuda_available": false,
+  "gpus": [],
+  "resolved_device": "cpu",
+  "host_label": "cpu4-container"
+ },
+ "budgets_s": {
+  "draft": 60.0,
+  "full": 300.0
+ },
+ "runs": [
+  {
+   "case_id": "ct-totalseg-s1438-lowerlimb",
+   "path": "draft",
+   "variant": "draft",
+   "status": "ok",
+   "stages_s": {
+    "intake": 0.73,
+    "preview": 0.02,
+    "segment": 38.64,
+    "seg_input_s": 0.05,
+    "seg_models_s": 36.42,
+    "seg_fusion_s": 0.2,
+    "seg_qc_s": 0.03,
+    "seg_total_s": 36.72,
+    "mesh": 2.64,
+    "mesh_load": 0.02,
+    "mesh_surface": 0.09,
+    "mesh_decimate_repair_qc": 0.51,
+    "mesh_export": 0.41
+   },
+   "seg_models": [
+    {
+     "source": "totalsegmentator:total",
+     "status": "ok",
+     "seconds": 22.3,
+     "device": "cpu",
+     "cuda_max_mem_mib": null
+    },
+    {
+     "source": "totalsegmentator:body",
+     "status": "ok",
+     "seconds": 12.9,
+     "device": "cpu",
+     "cuda_max_mem_mib": null
+    }
+   ],
+   "time_to_preview_s": 0.75,
+   "time_to_draft_s": 42.03,
+   "time_to_model_s": null,
+   "peak_ram_mib": 4237.6,
+   "peak_gpu_mem_mib": null,
+   "cuda_max_mem_mib": null,
+   "error": null,
+   "fetch_s": 0.0,
+   "intake_note": "app intake refused the input (Could not read the uploaded volume (upload.nii.gz)); header direction repaired with ctseg.inputs, intake re-run; both counted in intake",
+   "device_resolved": "cpu",
+   "mesh_exit": 0
+  },
+  {
+   "case_id": "xr-knee-fracatlas-img0000068",
+   "path": "xray",
+   "variant": "xray",
+   "status": "ok",
+   "stages_s": {
+    "intake": 0.56,
+    "result": 0.0
+   },
+   "seg_models": [],
+   "time_to_preview_s": 0.56,
+   "time_to_draft_s": null,
+   "time_to_model_s": 0.56,
+   "peak_ram_mib": null,
+   "peak_gpu_mem_mib": null,
+   "cuda_max_mem_mib": null,
+   "error": null,
+   "fetch_s": 0.0
+  }
+ ],
+ "accuracy": {
+  "reference": "docs/ct_platform/results/ct_bone_accuracy_2026-12-14.json",
+  "tolerance_dice": 0.01,
+  "cases": [
+   {
+    "case_id": "ct-totalseg-s1438-lowerlimb",
+    "subject": "s1438",
+    "variant": "draft",
+    "n_bones": 1,
+    "median_dice": 0.9316,
+    "comparison": {
+     "n": 1,
+     "max_abs_diff": 0.0,
+     "flagged": [],
+     "within_tolerance": true
+    },
+    "rows": [
+     {
+      "bone": "femur_right",
+      "dice": 0.931639392537125,
+      "dice_cpu_ref": 0.931639392537125,
+      "diff": 0.0
+     }
+    ]
+   }
+  ],
+  "flagged_total": 0
+ },
+ "notes": [
+  "Research use, not for diagnosis or surgical planning.",
+  "time_to_preview = intake/convert + preview copy; time_to_draft / time_to_model = preview + segmentation + meshing, run back to back as in the app (the app's draft meshes a 3 mm grid; this harness meshes the native grid, so its draft meshing is an upper bound).",
+  "peak_gpu_mem_mib = nvidia-smi memory.used (all processes, includes the CUDA context) sampled every 0.5 s; cuda_max_mem_mib = torch.cuda.max_memory_allocated inside ctseg, max over models (tensors only).",
+  "peak_ram_mib = RSS sum of the benchmark's child processes, sampled every 0.5 s.",
+  "Model weights must be downloaded before timing (first use downloads them; that time is not a pipeline stage)."
+ ]
+}
