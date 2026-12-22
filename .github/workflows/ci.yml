@@ -27,6 +27,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -e ".[dev]" -r requirements-ctmesh.txt
 
+      # tests/ctseg includes the ANN-90 label-consistency tests (test_ctseg_label_consistency.py)
       - name: Run Python tests
         run: >-
           python -m pytest tests/ctseg tests/ctmesh tests/test_ct_dicom.py

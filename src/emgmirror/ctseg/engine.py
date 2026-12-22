@@ -20,7 +20,7 @@ import numpy as np
 import SimpleITK as sitk
 
 from . import CONTRACT_VERSION, DISCLAIMER, ENGINE_VERSION, allowlist, device, inputs, ontology, regions
-from .coverage import anatomy_coverage
+from .coverage import anatomy_coverage, scan_coverage_filter
 from .config import SegConfig
 from .fusion import fuse
 from .qc import structure_qc
@@ -193,6 +193,29 @@ def segment(input_path: Path | str, out_dir: Path | str, cfg: SegConfig | None =
             lab_img = sitk.GetImageFromArray(arr)
             lab_img.CopyInformation(fused.labels)
             fused.labels = lab_img
+        # ANN-90: remove structures whose body region is outside the scan coverage (e.g. foot phalanges on a
+        # hand CT). Evidence is the planning catalog's region markers on the other fused structures.
+        arr = sitk.GetArrayViewFromImage(fused.labels)
+        counts = np.bincount(arr.ravel().astype(np.int64))
+        by_id = ontology.by_id()
+        fused_vols = {by_id[i].name: float(counts[i]) * voxel_ml for i in np.flatnonzero(counts) if i}
+        outside = scan_coverage_filter(fused_vols, cfg.region_min_ml)
+        coverage_dropped = []
+        if outside:
+            drop = np.zeros(65536, bool)
+            for name in outside:
+                cid = ontology.label(name).id
+                drop[cid] = True
+                coverage_dropped.append({"name": name, "voxels": int(counts[cid]),
+                                         "sources": fused.label_sources.pop(cid, {}), **outside[name]})
+                fused.part_of.pop(cid, None)
+            arr = sitk.GetArrayFromImage(fused.labels)
+            arr[drop[arr]] = 0
+            lab_img = sitk.GetImageFromArray(arr)
+            lab_img.CopyInformation(fused.labels)
+            fused.labels = lab_img
+            say("outside scan coverage, removed: " + ", ".join(sorted(outside)))
+        del arr
         if not is_mr:
             try:
                 model_fp.update(device.fingerprint(wdir, ds_ids, ts_version))
@@ -225,6 +248,17 @@ def segment(input_path: Path | str, out_dir: Path | str, cfg: SegConfig | None =
         warnings = list(scan.warnings)
         warnings.extend(f"model {s} is unavailable; its structures were not assessed" for s in unavailable)
         warnings.extend(f"model {s} failed; its structures may be missing" for s in failed)
+        for c in fused.identity_conflicts:
+            warnings.append(f"{c['source']} labelled {c['subtask_label']} where the base model has "
+                            f"{c['base_label']} ({c['base_overlap_voxels']} of {c['subtask_voxels']} voxels); "
+                            f"kept the base model's {c['kind']}")
+        for d in coverage_dropped:
+            warnings.append(f"removed {d['name']} ({d['volume_ml']:.2f} mL from {', '.join(d['sources']) or 'unknown'}): "
+                            f"none of its body regions ({', '.join(d['allowed_regions'])}) is in the scan coverage")
+        dropped_names = {d["name"] for d in coverage_dropped}
+        for item in coverage:
+            if item["anatomy_id"] in dropped_names:
+                item["removed"] = "outside_scan_coverage"
         grid = {"size": list(fused.labels.GetSize()), "spacing": list(fused.labels.GetSpacing()),
                 "origin": list(fused.labels.GetOrigin()), "direction": list(fused.labels.GetDirection()),
                 "frame": "LPS mm (SimpleITK); NIfTI header stores RAS"}
@@ -241,7 +275,12 @@ def segment(input_path: Path | str, out_dir: Path | str, cfg: SegConfig | None =
                 "failed_models": failed,
                 "structures": {sq[c]["name"]: sq[c]["stats"] for c in sorted(sq)},
                 "fusion": {"discarded_voxels": fused.discarded,
-                           "rule": "rank-based, see emgmirror/ctseg/fusion.py and docs/ct_platform/S1_segmentation.md"},
+                           "rule": "rank-based, see emgmirror/ctseg/fusion.py and docs/ct_platform/S1_segmentation.md",
+                           "identity_conflicts": fused.identity_conflicts},
+                "scan_coverage": {"detected_regions": {k: round(v, 1) for k, v in plan.regions.items()},
+                                  "planning_regions": {k: round(v, 1) for k, v in plan.planning_regions.items()},
+                                  "removed": coverage_dropped,
+                                  "rule": "planning_catalog.json 'coverage', see emgmirror/ctseg/coverage.py"},
                 "build": cfg.build,
                 "laterality": summary.get("laterality"),
                 "anatomy_coverage": coverage,

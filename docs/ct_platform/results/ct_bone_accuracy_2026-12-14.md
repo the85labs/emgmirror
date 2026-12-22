@@ -388,3 +388,54 @@ Segmentation = `ctseg run` subprocess (models + fusion + QC + I/O); per-model se
 
 | bone | Dice | HD95 mm | ASSD mm | vol diff % | mesh-to-GT HD95 mm |
 |---|---|---|---|---|---|
+
+## After ANN-90 (2026-12-14): label consistency fixes
+
+Same cases, data and machine as above; every full run and the s1369 draft re-run with the fixed code, scored with
+`scripts/eval_bone_accuracy.py` (raw values in the JSON under `after_ann90`). Uncontended runs.
+
+**Root cause of the lumbar shift (s1357).** Run separately on s1357, the base model (`total`) numbers the lumbar
+spine correctly (its L3 overlaps GT L3 10 303 of 10 559 voxels, its L4 overlaps GT L4 19 463 of 20 705). The
+`vertebrae_pp_refined` subtask numbers it one level low: its L2 lies on GT L3 (4 675 of 4 718 voxels), its L3 on
+GT L4 (11 528 of 11 567), its L4 on the top of GT L5. The subtask has no S1/sacrum class and the field of view
+starts at L2 with no ribs, so it has no anchor to count from. Fusion gave it rank 60 and let it overwrite any
+vertebra label (`inside: vertebrae_[CTL]\d+`), so its wrong levels replaced the base model's right ones.
+
+**Fixes** (`src/emgmirror/ctseg/fusion.py`, `coverage.py`, `engine.py`, `resources/planning_catalog.json`;
+rules in `docs/ct_platform/S1_segmentation.md`):
+
+1. *Identity check in fusion.* A label from another model that the base model also labels with an identity
+   (vertebra level, rib number, side) keeps the base identity when a different base label of the same family
+   holds the majority of the overlap; the voxels and the refined shape are kept. Recorded in
+   `qc.fusion.identity_conflicts` and `qc.warnings`. On s1357: L2->L3, L3->L4, L4->L5 (three conflicts).
+2. *Scan-coverage rule.* Skeletal structures with no evidence for any of their body regions (catalog markers
+   on other structures of at least 5 mL, or the structure itself of at least 5 mL) are removed and listed in
+   `qc.scan_coverage.removed`. Correction to the ANN-89 text above: on s1489 `scapula_left` (5 voxels) and
+   `skull` (15 voxels) come from MOOSE `clin_ct_peripheral_bones`, not from the base model.
+
+| s1357 full | Dice before | Dice after | HD95 mm before | HD95 mm after |
+|---|---|---|---|---|
+| vertebrae_L2 | 0.228 | **0.881** | 50.2 | 2.1 |
+| vertebrae_L3 | 0.403 | **0.975** | 35.4 | 1.5 |
+| vertebrae_L4 | 0.532 | **0.967** | 13.7 | 2.1 |
+| vertebrae_L5 | 0.782 | 0.820 | 9.5 | 9.5 |
+
+The `level_shift` confusions are gone. L5 stays at 0.82: the base model itself labels 3 279 voxels of GT L5 as
+S1 (a base-model boundary error, not a fusion one); the draft gets 0.79 on the same bone.
+
+| case (variant) | before | after |
+|---|---|---|
+| s1489 hands (full) | `phalanges_feet_left/right`, `scapula_left`, `skull` in the output (0.02-0.05 mL each, all from MOOSE) | removed and listed in QC; carpal, metacarpal, hand phalanges, radius, ulna (both sides) kept |
+| s1369 whole body (draft) | 61 bones, Dice median 0.830 | identical: same 61 bones, every Dice unchanged, nothing removed, no conflicts |
+| s1438 knee, s1359 hip, s1053 upper leg (full) | | identical bones and Dice, nothing removed, no conflicts |
+
+Full path after ANN-90 (s1053, s1357, s1359, s1438, s1489): Dice median 0.948 [0.927, 0.957] (n=18, before 0.940
+[0.817, 0.952]), HD95 2.12 [1.66, 2.90] mm (before 2.36 [2.12, 8.65]); spine group 0.924 [0.865, 0.969] (before
+0.467). Paired draft vs full (17 bones, draft from the ANN-89 runs): full 0.95 [0.93, 0.96], higher on 16 of 17
+(before 13). Held-out test split, full: 0.940 [0.927, 0.959] (n=13, before 0.927). s1357 full took 2 553 s
+uncontended (4 174 s in ANN-89, contended).
+
+Still open: the 61-voxel `femur_right` fragment inside the left femur on s1053 comes from the base model itself,
+so neither rule touches it. The coverage rule keeps any structure of 5 mL or more, so a large mislabel (for
+example fingers called toes) would still pass. The identity check only compares against the base model; where
+the base model is wrong and the subtask right, the base error now wins.
