@@ -45,6 +45,10 @@ import { TOOLS_COPY } from './tools/toolsCopy'
 import type { Vec3 } from './lib/coords'
 import XrayFailed, { isXrayJob, XrayOpening } from './xray/XrayFailed'
 import { rememberView, requestedView, type LastView } from './cases/api'
+import OrBar from './care/OrBar'
+import ShareDialog, { SharedBanner } from './care/ShareDialog'
+import { sharingEnabled } from './care/share'
+import { CARE } from './care/copy'
 
 // DW-2: the 3D model's code starts loading with the page (not after the manifest), in parallel with the data
 const modelViewChunk = new URLSearchParams(location.search).has('result') ? import('./model/ModelView') : null
@@ -137,6 +141,9 @@ export default function App() {
   const [announce, setAnnounce] = useState('')
   // device groundwork: reference mode, review/approval, offline
   const [reference] = useState(() => new URLSearchParams(location.search).get('mode') === 'reference')
+  // ANN-86 OR mode (?mode=or): full screen, large touch targets, minimal chrome, read-only
+  const [orMode] = useState(() => new URLSearchParams(location.search).get('mode') === 'or')
+  const [sharingOn, setSharingOn] = useState(false)
   const [record, setRecord] = useState<ReviewRecord | null>(null)
   const [version, setVersion] = useState<{ editsHash: string; versionHash: string } | null>(null)
   const [reviewer, setReviewerState] = useState<Reviewer | null>(() => {
@@ -189,8 +196,12 @@ export default function App() {
   const lowPower = narrow || coarse
 
   useEffect(() => {
-    document.documentElement.dataset.theme = dark || reference ? 'dark' : 'light'
-  }, [dark, reference])
+    document.documentElement.dataset.theme = dark || reference || orMode ? 'dark' : 'light'
+  }, [dark, reference, orMode])
+
+  useEffect(() => {
+    if (!orMode && !reference) void sharingEnabled().then(setSharingOn)
+  }, [orMode, reference])
 
   const applyManifest = useCallback(
     (m: Manifest) => {
@@ -356,7 +367,7 @@ export default function App() {
     }
     if (savedView.current === tab) return
     savedView.current = tab
-    rememberView(job, tab)
+    if (!shared) rememberView(job, tab)
   }, [tab, job, manifest, preview, draft])
   useEffect(() => {
     const v = wantedView.current
@@ -391,13 +402,15 @@ export default function App() {
   useEffect(() => {
     const u = new URL(location.href)
     if (reference) u.searchParams.set('mode', 'reference')
+    else if (orMode) u.searchParams.set('mode', 'or')
     else u.searchParams.delete('mode')
     history.replaceState(null, '', u)
-    if (reference) {
+    if (reference || orMode) {
       setTool('view')
       setReviewOpen(false)
       setShowDownloads(false)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reference])
 
   // version of the result as delivered, then the review record for it
@@ -505,7 +518,10 @@ export default function App() {
     [record, structures, unitScale],
   )
   const approved = !!record && isApproved(record, version?.versionHash ?? null)
-  const canEdit = !!reviewer && !reference && !!record
+  // ANN-86: a case shared with me is view-only (the server refuses any change; the UI offers none)
+  const shared = jobStatus?.access === 'shared'
+  const readOnly = reference || orMode || shared
+  const canEdit = !!reviewer && !readOnly && !!record
 
   /** Change the record, recompute its version and log it; an old approval lapses. */
   const commit = useCallback(
@@ -884,7 +900,7 @@ export default function App() {
   if (deletedAt) return <Deleted deletedAt={deletedAt} />
 
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
-  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={onDeleted} caseJob={job} />
+  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={shared ? undefined : onDeleted} caseJob={shared ? null : job} />
   // an X-ray upload: its failure page and its loading state use the X-ray frame, never the CT viewer's (Demo 003)
   if (job && !manifest && isXrayJob(jobStatus)) {
     if (jobStatus!.state === 'failed') return <XrayFailed job={job} status={jobStatus!} onDeleted={onDeleted} onRetried={onRetried} />
@@ -892,8 +908,19 @@ export default function App() {
   }
   if (!jobChecked) return <div className="boot" role="status" aria-busy="true" data-testid="job-checking" />
 
+  const orTab = (t: Tab) => {
+    setTab(t)
+    if (t === 'volume') setVolumeOpened(true)
+    if (t === 'slices') setSlicesOpened(true)
+  }
+  const exitOrUrl = (() => {
+    const u = new URL(location.href)
+    u.searchParams.delete('mode')
+    return u.pathname + u.search
+  })()
+
   return (
-    <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>
+    <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${orMode ? 'or-mode' : ''} ${reviewOpen ? 'review-open' : ''}`}>
       <a className="skip" href="#main">
         {COPY.skip}
       </a>
@@ -904,9 +931,11 @@ export default function App() {
         approved={approved}
         reference={reference}
         offline={{ online, savedAt }}
-        onOpenReview={reference ? undefined : () => setReviewOpen(true)}
+        onOpenReview={readOnly ? undefined : () => setReviewOpen(true)}
         processing={manifest?.processing}
       />
+      {orMode && <OrBar tab={tab} onTab={orTab} job={deleteTarget} online={online} exitUrl={exitOrUrl} />}
+      {shared && <SharedBanner />}
       <header className="topbar">
         <div className="brand">
           <span className="brand-name">{COPY.product}</span>
@@ -947,12 +976,13 @@ export default function App() {
           <button className="ghost panel-toggle" aria-expanded={panelOpen} aria-controls="sidebar" onClick={() => setPanelOpen((v) => !v)}>
             {COPY.structures}
           </button>
+          {sharingOn && deleteTarget && !readOnly && jobStatus?.access === 'owner' && jobStatus.state === 'done' && <ShareDialog job={deleteTarget} />}
           {!reference && (
             <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!modelOk}>
               {COPY.downloads}
             </button>
           )}
-          {deleteTarget && !reference && (manifest || preview) && (
+          {deleteTarget && !readOnly && (manifest || preview) && (
             <button className="ghost" onClick={() => void togglePin()} aria-pressed={pinned} disabled={!!pinBusy && !pinBusy.startsWith(COPY.pinFailedPrefix)} title={COPY.pinTitle} data-testid="pin-case">
               {pinned ? COPY.unpinButton : COPY.pinButton}
             </button>
@@ -962,7 +992,7 @@ export default function App() {
               {pinBusy}
             </span>
           )}
-          {deleteTarget && !reference && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
+          {deleteTarget && !readOnly && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
           {job && (
             <a className="ghost my-cases" href="/">
               My cases
@@ -1035,7 +1065,7 @@ export default function App() {
             structures={structures}
             states={effStates}
             excluded={excluded}
-            readOnly={reference}
+            readOnly={readOnly}
             selected={selected}
             onToggle={(i) => setStates((p) => p.map((s, k) => (k === i ? { ...s, visible: !s.visible } : s)))}
             onOpacity={(i, o) => setStates((p) => p.map((s, k) => (k === i ? { ...s, opacity: o } : s)))}
@@ -1183,6 +1213,7 @@ export default function App() {
               </Suspense>
             )}
             <OrientationMarkers ref={orientRef} />
+            {orMode && <p className="or-gestures">{CARE.orGestures}</p>}
             {modelOk && modelReady && <PositionReadout link={link} />}
             {modelOk && toolOverlay('model', tab === 'model' && modelReady, modelApi, modelReady)}
             {(modelOk || shownDraft) && !modelReady && !error && (
@@ -1507,7 +1538,7 @@ export default function App() {
       {showDownloads && modelOk && (
         <Downloads manifest={manifest} structures={structures} base={base} approved={approved} onClose={() => setShowDownloads(false)} />
       )}
-      {reviewOpen && record && !reference && (
+      {reviewOpen && record && !readOnly && (
         <ReviewPanel
           record={record}
           structures={structures}

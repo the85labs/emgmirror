@@ -48,7 +48,7 @@ def _assert_thumbnail(client, case: dict, d: Path) -> Image.Image:
     assert im.format == "PNG" and im.mode == "L" and max(im.size) <= cases.THUMB_MAX_PX
     assert not im.info.get("text") and not any(k in im.info for k in ("Comment", "Description", "Title")), im.info
     r = client.get(case["thumbnail"], headers=ALICE)
-    assert r.status_code == 200 and r.content == raw and r.headers["cache-control"] == "no-store"
+    assert r.status_code == 200 and r.content == raw and r.headers["cache-control"] == "private, no-cache"
     assert np.asarray(im).std() > 5, "the thumbnail shows something, not a blank square"
     return im
 

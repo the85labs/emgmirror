@@ -8,6 +8,7 @@ import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
 import { xrayUploadRefusal } from '../xray/uploadChecks'
 import { XRAY_ACCEPT, XRAY_ENTRY } from './xrayEntry'
+import { SharedWithMe } from '../care/ShareDialog'
 
 type Phase =
   | { kind: 'idle' }
@@ -441,6 +442,7 @@ export default function UploadHome({ library = false }: { library?: boolean } = 
             </button>
           </div>
         )}
+        <SharedWithMe />
       </main>
     </div>
   )
