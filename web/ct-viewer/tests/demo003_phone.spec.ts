@@ -251,7 +251,7 @@ for (const run of RUNS) {
     const started = new Date()
     row.started_at = started.toISOString()
     const t0 = Date.now()
-    await page.goto(`${BASE}/`)
+    await page.goto(`${BASE}/?upload=1`) // "/" is the signed-in user's case list (ANN-82)
     await expect(page.getByTestId('consent-gate')).toBeVisible()
     await expect(page.getByTestId('xray-hint')).toContainText('Upload X-ray') // the X-ray path is named before the notice
     await noHorizontalScroll(page)

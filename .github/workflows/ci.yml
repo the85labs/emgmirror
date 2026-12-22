@@ -41,7 +41,9 @@ jobs:
           tests/test_ctapp_delete.py tests/test_ctapp_consent.py
           tests/test_ui_copy_lint.py tests/test_notice_copy_lint.py
           tests/test_lint_xray_copy.py tests/test_ctapp_tunnel.py
-          tests/test_ctapp_xray_failed_kind.py -q
+          tests/test_ctapp_xray_failed_kind.py tests/test_ctapp_cases.py
+          tests/test_ctapp_cache.py tests/test_ctapp_workspace.py
+          tests/test_ctapp_sharing.py -q
 
       # ANN-67 D5: X-ray-mode copy must not use diagnostic or measurement words (rules in the script)
       - name: X-ray copy lint
@@ -50,8 +52,8 @@ jobs:
   viewer:
     name: viewer
     runs-on: ubuntu-24.04
-    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL
-    timeout-minutes: 20
+    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL; the doctor workspace adds ~60 more
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: web/ct-viewer
@@ -65,7 +67,8 @@ jobs:
           cache-dependency-path: web/ct-viewer/package-lock.json
 
       # tests/e2e_upload.spec.ts (ANN-74) starts the real upload server: it needs the package's runtime
-      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose)
+      # dependencies (no segmentation models; the spec makes segmentation unavailable on purpose).
+      # tests/latency.spec.ts (ANN-83) meshes a synthetic case, so it needs the mesher's too
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -74,7 +77,7 @@ jobs:
 
       - name: Install upload server dependencies
         working-directory: .
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]" -r requirements-ctmesh.txt
 
       - name: Install dependencies
         run: npm ci

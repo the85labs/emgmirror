@@ -7,10 +7,17 @@ material per structure; structure metadata (id, name, display name, colour, SNOM
 ``compress=True`` gives the web encoding, a pure-Python equivalent of
 ``gltf-transform quantize`` + ``gltf-transform meshopt``:
 
-* ``KHR_mesh_quantization``: positions as uint16 with a per-node uniform dequantisation scale and translation
-  (uniform, so normals are unaffected), normals as normalised int8;
+* ``KHR_mesh_quantization``: positions as uint16 holding ``POSITION_BITS`` (14) bits per axis with a per-node
+  uniform dequantisation scale and translation (uniform, so normals are unaffected; 14 bits over the largest
+  structure, about 0.9 m, is a step of about 0.06 mm, far below the CT voxel), normals as normalised int8;
 * ``EXT_meshopt_compression``: every buffer view encoded with the meshoptimizer codecs (vertex codec v0,
-  index codec v1, as the extension requires); the uncompressed buffer is a fallback-only buffer with no data.
+  index codec v1, as the extension requires), normals with the ``OCTAHEDRAL`` filter (8 bits, as
+  ``gltf-transform meshopt --level high``); the uncompressed buffer is a fallback-only buffer with no data.
+
+DW-2 (ANN-83): 14-bit positions and octahedral normals made the whole-body web model (117 structures, 1.25 M
+triangles) 15 % smaller than the earlier 16-bit / plain-int8 encoding (6.52 MB to 5.51 MB; 4.66 MB with the
+server's gzip, against 6.52 MB sent before), on par with ``gltf-transform meshopt --level high`` on the same
+float meshes (5.66 MB); see ``docs/ct_platform/results/latency_2026-12-11.md``.
 
 Research use, not for diagnosis or surgical planning.
 """
@@ -30,6 +37,26 @@ from .geometry import AXES_NOTE, LPS_TO_GLTF, apply
 
 FLOAT, UBYTE, BYTE, USHORT, UINT = 5126, 5121, 5120, 5123, 5125
 ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER = 34962, 34963
+POSITION_BITS = 14  # web encoding: quantisation of positions per axis (see the module docstring)
+NORMAL_OCT_BITS = 8
+
+
+def encode_filter_oct(N: np.ndarray, bits: int = NORMAL_OCT_BITS) -> np.ndarray:
+    """Unit normals (n, 3) to the meshopt ``OCTAHEDRAL`` filter input: int8 rows (u, v, one, 0), where ``one`` is
+    the value 1.0 maps to. The inverse of meshoptimizer's ``decodeFilterOct`` (EXT_meshopt_compression)."""
+    N = np.asarray(N, float)
+    nl = np.abs(N).sum(1)
+    nl = np.where(nl > 0, nl, 1.0)
+    u, v, z = N[:, 0] / nl, N[:, 1] / nl, N[:, 2]
+    su, sv = np.where(u >= 0, 1.0, -1.0), np.where(v >= 0, 1.0, -1.0)
+    fu = np.where(z >= 0, u, (1 - np.abs(v)) * su)
+    fv = np.where(z >= 0, v, (1 - np.abs(u)) * sv)
+    one = (1 << (bits - 1)) - 1
+    out = np.zeros((len(N), 4), np.int8)
+    out[:, 0] = np.clip(np.rint(fu * one), -one, one)
+    out[:, 1] = np.clip(np.rint(fv * one), -one, one)
+    out[:, 2] = one
+    return out
 
 
 @dataclass
@@ -79,7 +106,9 @@ class _Builder:
         self.fallback_len = 0  # size of the virtual uncompressed buffer
         self.views, self.accessors = [], []
 
-    def view(self, raw: bytes, count: int, stride: int, target: int, mode: str) -> int:
+    def view(self, raw: bytes, count: int, stride: int, target: int, mode: str, filt: str | None = None,
+             fallback: bytes | None = None) -> int:
+        """``raw`` is what the encoder sees (filter input when ``filt``); ``fallback`` the decoded layout length."""
         if not self.compress:
             off = len(self.bin)
             self.bin += _pad4(raw)
@@ -100,10 +129,12 @@ class _Builder:
             self.bin += _pad4(enc)
             foff = self.fallback_len
             self.fallback_len += len(_pad4(raw))
+            ext = {"buffer": 0, "byteOffset": off, "byteLength": len(enc), "byteStride": stride,
+                   "count": count, "mode": mode}
+            if filt:
+                ext["filter"] = filt
             v = {"buffer": 1, "byteOffset": foff, "byteLength": len(raw), "target": target,
-                 "extensions": {"EXT_meshopt_compression": {
-                     "buffer": 0, "byteOffset": off, "byteLength": len(enc), "byteStride": stride,
-                     "count": count, "mode": mode}}}
+                 "extensions": {"EXT_meshopt_compression": ext}}
             if target == ARRAY_BUFFER:
                 v["byteStride"] = stride
         self.views.append(v)
@@ -138,15 +169,14 @@ def write_glb(path: str | Path, nodes: list[GltfNode], asset_extras: dict | None
         if compress:
             lo = Vf.min(0).astype(float)
             ext = float((Vf.max(0) - lo).max()) or 1e-6
-            s = ext / 65535.0
-            q = np.clip(np.rint((Vf - lo) / s), 0, 65535).astype(np.uint16)
+            qmax = (1 << POSITION_BITS) - 1
+            s = ext / qmax
+            q = np.clip(np.rint((Vf - lo) / s), 0, qmax).astype(np.uint16)
             qp = np.zeros((len(q), 4), np.uint16)
             qp[:, :3] = q
             pv = b.view(qp.tobytes(), len(q), 8, ARRAY_BUFFER, "ATTRIBUTES")
             pa = b.accessor(pv, USHORT, len(q), "VEC3", mn=q.min(0), mx=q.max(0))
-            nq = np.zeros((len(N), 4), np.int8)
-            nq[:, :3] = np.clip(np.rint(N * 127), -127, 127)
-            nv = b.view(nq.tobytes(), len(N), 4, ARRAY_BUFFER, "ATTRIBUTES")
+            nv = b.view(encode_filter_oct(N).tobytes(), len(N), 4, ARRAY_BUFFER, "ATTRIBUTES", filt="OCTAHEDRAL")
             na = b.accessor(nv, BYTE, len(N), "VEC3", normalized=True)
             node["translation"] = lo.tolist()
             node["scale"] = [s, s, s]
@@ -187,6 +217,25 @@ def write_glb(path: str | Path, nodes: list[GltfNode], asset_extras: dict | None
     return path
 
 
+def _decode_oct(buf: bytes, count: int, stride: int) -> bytes:
+    """meshopt ``OCTAHEDRAL`` filter decode (int8 rows), as the viewer's decoder does it."""
+    if stride != 4:
+        raise ValueError("only 8-bit octahedral normals are written here")
+    d = np.frombuffer(buf, np.int8)[:count * 4].reshape(count, 4).astype(float)
+    one = np.where(d[:, 2] != 0, d[:, 2], 1.0)
+    x, y = d[:, 0] / one, d[:, 1] / one
+    z = 1 - np.abs(x) - np.abs(y)
+    t = np.minimum(z, 0)
+    x = x + np.where(x >= 0, t, -t)
+    y = y + np.where(y >= 0, t, -t)
+    n = np.sqrt(x * x + y * y + z * z)
+    n = np.where(n > 0, n, 1)
+    out = np.zeros((count, 4), np.int8)
+    out[:, 0], out[:, 1], out[:, 2] = (np.rint(c / n * 127) for c in (x, y, z))
+    out[:, 3] = d[:, 3]
+    return out.tobytes()
+
+
 def read_glb(path: str | Path) -> tuple[dict, list[dict]]:
     """Parse a GLB written by :func:`write_glb` (both encodings). Returns (json, [{"name", "extras",
     "positions_gltf" (world, metres, node transform applied), "normals", "faces"}])."""
@@ -212,6 +261,8 @@ def read_glb(path: str | Path) -> tuple[dict, list[dict]]:
             if ext["mode"] == "ATTRIBUTES":
                 # default decode path (the wrapper's dtype= path under-allocates); returns the raw bytes
                 buf = np.ascontiguousarray(mo.decode_vertex_buffer(ext["count"], ext["byteStride"], raw)).tobytes()
+                if ext.get("filter") == "OCTAHEDRAL":
+                    buf = _decode_oct(buf, ext["count"], ext["byteStride"])
             else:
                 # the stream does not depend on index width; the wrapper always returns uint32, so decode at 4
                 arr = mo.decode_index_buffer(ext["count"], 4, raw)

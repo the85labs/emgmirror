@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { checkGeometry, gltfToLps, lpsToGltf, lpsToIndex, type Grid, type Vec3 } from '../lib/coords'
 import { hasModel, type Manifest, type Preview } from '../lib/manifest'
 
-export type LinkSource = 'model' | 'slices'
+export type LinkSource = 'model' | 'slices' | 'note'
 
 export interface LinkedPoint {
   lps: Vec3
@@ -28,6 +28,8 @@ export interface LinkState {
   fromModel: (gltf: Vec3) => void
   /** the slice crosshair in LPS mm */
   fromSlices: (lps: Vec3) => void
+  /** a doctor's note or measurement (ANN-85) in LPS mm: moves the slices and the model marker there */
+  fromNote: (lps: Vec3) => void
   /** grid of the volume the slices loaded, used when the result does not record the CT grid */
   setSliceGrid: (g: Grid | null) => void
   clear: () => void
@@ -68,6 +70,14 @@ export function useLinkedPosition(manifest: Manifest | null, preview: Preview | 
     [geo.ok],
   )
 
+  const fromNote = useCallback(
+    (lps: Vec3) => {
+      if (!geo.ok) return
+      setPoint((p) => ({ lps, source: 'note', seq: (p?.seq ?? 0) + 1 }))
+    },
+    [geo.ok],
+  )
+
   const clear = useCallback(() => setPoint(null), [])
   const grid = geo.grid ?? sliceGrid
   const gridSource = geo.grid ? 'ct' : sliceGrid ? 'slices' : null
@@ -79,5 +89,5 @@ export function useLinkedPosition(manifest: Manifest | null, preview: Preview | 
     ;(window as unknown as { __ctvLink: unknown }).__ctvLink = { enabled: geo.ok, reason: geo.reason ?? null, lps: point?.lps ?? null, source: point?.source ?? null, gltf, voxel }
   }, [geo, point, gltf, voxel])
 
-  return { enabled: geo.ok, reason: geo.reason, point: geo.ok ? point : null, gltf, voxel, gridSource, fromModel, fromSlices, setSliceGrid, clear }
+  return { enabled: geo.ok, reason: geo.reason, point: geo.ok ? point : null, gltf, voxel, gridSource, fromModel, fromSlices, fromNote, setSliceGrid, clear }
 }

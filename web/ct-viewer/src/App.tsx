@@ -4,10 +4,10 @@ import { DRAFT_DIR, hasModel, join, loadAnalysis, loadDraft, meshSource, loadJob
 import { loadVolume, type VolumeResult } from './lib/volume'
 import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
-import type { StructureState, ViewPreset } from './model/ModelView'
-import type { SliceLayout } from './slices/SliceView'
+import type { ModelApi, StructureState, ViewPreset } from './model/ModelView'
+import type { SliceApi, SliceLayout } from './slices/SliceView'
 import type { ObliqueState } from './slices/ObliqueView'
-import type { VolumeClip } from './volume/VolumeView'
+import type { VolumeApi, VolumeClip } from './volume/VolumeView'
 import StructureList from './ui/StructureList'
 import Downloads from './ui/Downloads'
 import VersionTag from './ui/VersionTag'
@@ -16,7 +16,11 @@ import { COPY } from './ui/copy'
 import { defaultOpacity } from './lib/appearance'
 import { LABEL_STATUS } from './lib/build'
 import { modelHash } from './lib/hash'
-import { builtAssets, offlineUrls, registerSW, saveOffline } from './lib/offline'
+import { builtAssets, offlineUrls, registerSW, saveStaticOffline } from './lib/offline'
+import { fetchBuffer, versioned } from './lib/fetchCache'
+import { mark, timeViewSwitch } from './lib/timings'
+import { isPinned, pinCase, rememberRecent, syncOwner, unpinCase } from './lib/pin'
+import { prefetchWhenIdle } from './lib/prefetch'
 import { isApproved, loadRecord, saveRecord, versionOf, type AuditEvent, type Edit, type ReviewRecord, type Reviewer } from './review/review'
 import ReviewPanel from './review/ReviewPanel'
 import StatusBar from './ui/StatusBar'
@@ -29,9 +33,26 @@ import OrientationMarkers from './ui/OrientationMarkers'
 import { useLinkedPosition } from './link/useLinkedPosition'
 import PositionReadout from './link/PositionReadout'
 import XrayResult from './xray/XrayResult'
+import ToolOverlay, { type ActiveTool, type Pending } from './tools/ToolOverlay'
+import ToolsBar from './tools/ToolsBar'
+import ToolsPanel from './tools/ToolsPanel'
+import { useWorkspace } from './tools/useWorkspace'
+import { formatValue, measureValue, POINTS } from './tools/measure'
+import { LIMITS, newId, type Bookmark, type ToolView, type ViewState } from './tools/workspace'
+import type { PickResult, Shape2D } from './tools/overlay'
+import { download, fileName, snapshotCanvas } from './tools/snapshot'
+import { TOOLS_COPY } from './tools/toolsCopy'
+import type { Vec3 } from './lib/coords'
 import XrayFailed, { isXrayJob, XrayOpening } from './xray/XrayFailed'
+import { rememberView, requestedView, type LastView } from './cases/api'
+import OrBar from './care/OrBar'
+import ShareDialog, { SharedBanner } from './care/ShareDialog'
+import { sharingEnabled } from './care/share'
+import { CARE } from './care/copy'
 
-const ModelView = lazy(() => import('./model/ModelView'))
+// DW-2: the 3D model's code starts loading with the page (not after the manifest), in parallel with the data
+const modelViewChunk = new URLSearchParams(location.search).has('result') ? import('./model/ModelView') : null
+const ModelView = lazy(() => modelViewChunk ?? import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
 const ObliqueView = lazy(() => import('./slices/ObliqueView'))
 const VolumeView = lazy(() => import('./volume/VolumeView'))
@@ -88,7 +109,7 @@ export default function App() {
   const [volClip, setVolClip] = useState<VolumeClip>({ on: false, depth: 0, azimuth: 180, elevation: 0 })
   const [volView, setVolView] = useState<{ name: ViewPreset; seq: number }>({ name: 'anterior', seq: 0 })
   const [volZoom, setVolZoom] = useState({ factor: 1, seq: 0 })
-  const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
+  const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string; ms?: number }>({ loading: false })
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [structures, setStructures] = useState<Structure[]>([])
@@ -120,6 +141,9 @@ export default function App() {
   const [announce, setAnnounce] = useState('')
   // device groundwork: reference mode, review/approval, offline
   const [reference] = useState(() => new URLSearchParams(location.search).get('mode') === 'reference')
+  // ANN-86 OR mode (?mode=or): full screen, large touch targets, minimal chrome, read-only
+  const [orMode] = useState(() => new URLSearchParams(location.search).get('mode') === 'or')
+  const [sharingOn, setSharingOn] = useState(false)
   const [record, setRecord] = useState<ReviewRecord | null>(null)
   const [version, setVersion] = useState<{ editsHash: string; versionHash: string } | null>(null)
   const [reviewer, setReviewerState] = useState<Reviewer | null>(() => {
@@ -143,9 +167,19 @@ export default function App() {
   })
   const [saveState, setSaveState] = useState<string | null>(null)
   const orientRef = useRef<HTMLDivElement>(null)
-  const measureRef = useRef<SVGSVGElement>(null)
-  const [measuring, setMeasuring] = useState(false)
-  const [measurePts, setMeasurePts] = useState<THREE.Vector3[]>([])
+  // doctor tools (ANN-85): measurements, notes, bookmarked views and snapshots
+  const modelApi = useRef<ModelApi | null>(null)
+  const sliceApi = useRef<SliceApi | null>(null)
+  const volumeApi = useRef<VolumeApi | null>(null)
+  const shapesRef = useRef<Record<string, Shape2D[]>>({})
+  const [dtool, setDtoolState] = useState<ActiveTool>(null)
+  const [pending, setPendingState] = useState<Pending | null>(null)
+  const pendingRef = useRef<Pending | null>(null)
+  const [selectedItem, setSelectedItem] = useState<string | null>(null)
+  const [noteAt, setNoteAt] = useState<Vec3 | null>(null)
+  const restoreRef = useRef<{ state: ViewState; until: number; done: Set<string> } | null>(null)
+  const [restoreSeq, setRestoreSeq] = useState(0)
+  const captureRef = useRef<(() => unknown) | null>(null)
   const orientRef2 = useRef<HTMLDivElement>(null)
   const systemDark = useMedia('(prefers-color-scheme: dark)')
   const [themePref, setThemePref] = useState<'system' | 'light' | 'dark'>(() => {
@@ -162,8 +196,12 @@ export default function App() {
   const lowPower = narrow || coarse
 
   useEffect(() => {
-    document.documentElement.dataset.theme = dark || reference ? 'dark' : 'light'
-  }, [dark, reference])
+    document.documentElement.dataset.theme = dark || reference || orMode ? 'dark' : 'light'
+  }, [dark, reference, orMode])
+
+  useEffect(() => {
+    if (!orMode && !reference) void sharingEnabled().then(setSharingOn)
+  }, [orMode, reference])
 
   const applyManifest = useCallback(
     (m: Manifest) => {
@@ -205,6 +243,12 @@ export default function App() {
     let live = true
     ;(async () => {
       let st: JobStatus | null = null
+      // DW-2: the job status and the manifest are requested together (one round trip, not two); the manifest
+      // is used only when the job is done (while it runs, result/manifest.json may be the mesher's unfinished file)
+      const early = loadManifest(base).then(
+        (m) => ({ m, e: null as unknown }),
+        (e) => ({ m: null as Manifest | null, e: e as unknown }),
+      )
       if (job) {
         st = await loadJob(job).catch(() => null)
         if (live) {
@@ -213,15 +257,13 @@ export default function App() {
         }
       }
       let manifestError: unknown = null
-      // while a job runs, result/manifest.json may be the mesher's unfinished file: wait for "done"
       if (!st || st.state === 'done') {
-        try {
-          const m = await loadManifest(base)
+        const { m, e } = await early
+        if (m) {
           if (live) applyManifest(m)
           return
-        } catch (e) {
-          manifestError = e
         }
+        manifestError = e
       }
       try {
         const p = await loadPreview(base)
@@ -292,10 +334,12 @@ export default function App() {
 
   // a job polled without a preview (opened while queued, or after a retry): open the preview once it is published
   useEffect(() => {
-    if (!job || manifest || preview || !jobStatus?.preview?.ready || previewLoading.current) return
+    // a finished job opens its manifest (first effect): loading the preview too would switch the tab after it
+    if (!job || manifest || preview || !jobStatus?.preview?.ready || jobStatus.state === 'done' || previewLoading.current) return
     previewLoading.current = true
     loadPreview(base)
       .then((p) => {
+        if (finalApplied.current) return
         setPreview(p)
         if (scanInfo(null, p).classification === '2d_multislice') {
           setTab('slices')
@@ -309,6 +353,37 @@ export default function App() {
         previewLoading.current = false
       })
   }, [job, manifest, preview, jobStatus, base])
+
+  // ANN-82: reopen a case in the view it was last shown in (?view=, from the case library), once there is something
+  // to show; afterwards every switch is remembered for the next time (PATCH /api/cases/{job}).
+  const wantedView = useRef<LastView | null>(requestedView())
+  const savedView = useRef<string | null>(null)
+  useEffect(() => {
+    // declared before the restore effect: it must not record the tab the page happened to open on
+    if (!job || wantedView.current || !(manifest || preview || draft)) return
+    if (savedView.current === null) {
+      savedView.current = tab
+      return
+    }
+    if (savedView.current === tab) return
+    savedView.current = tab
+    if (!shared) rememberView(job, tab)
+  }, [tab, job, manifest, preview, draft])
+  useEffect(() => {
+    const v = wantedView.current
+    if (!v) return
+    if (v.startsWith('xray:')) {
+      wantedView.current = null // the X-ray result reads it itself
+      return
+    }
+    if (!manifest && !preview && !draft) return
+    wantedView.current = null
+    // no 3D model (yet, or in this case): keep the view the page chose (the 3D volume or the slices)
+    if (v === 'model' && !draft && !(manifest && hasModel(manifest))) return
+    setTab(v as Tab)
+    if (v === 'volume') setVolumeOpened(true)
+    if (v === 'slices') setSlicesOpened(true)
+  }, [manifest, preview, draft])
 
   // the server removed the failed attempt's outputs: start the page again on the re-queued job
   const onRetried = useCallback(() => location.reload(), [])
@@ -327,19 +402,21 @@ export default function App() {
   useEffect(() => {
     const u = new URL(location.href)
     if (reference) u.searchParams.set('mode', 'reference')
+    else if (orMode) u.searchParams.set('mode', 'or')
     else u.searchParams.delete('mode')
     history.replaceState(null, '', u)
-    if (reference) {
+    if (reference || orMode) {
       setTool('view')
       setReviewOpen(false)
       setShowDownloads(false)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reference])
 
   // version of the result as delivered, then the review record for it
   useEffect(() => {
     if (!hasModel(manifest)) return
-    modelHash(join(base, 'manifest.json'), join(base, manifest.combined.web))
+    modelHash(join(base, 'manifest.json'), versioned(base, manifest.combined.web, manifest.file_versions))
       .then((h) => setRecord(loadRecord(h)))
       .catch(() => setRecord(null))
   }, [manifest, base])
@@ -358,7 +435,7 @@ export default function App() {
   useEffect(() => {
     if (!modelReady || !manifest || volume) return
     const prev = manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'
-    loadVolume(join(base, prev), lowPower ? 192 : 256)
+    loadVolume(versioned(base, prev, manifest.file_versions), lowPower ? 192 : 256)
       .then(setVolume)
       .catch(() => setVolume(null))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -368,13 +445,14 @@ export default function App() {
   useEffect(() => {
     if (tab !== 'slices' || sliceMode !== 'oblique' || fullVolume || !manifest) return
     // capped at 512 voxels per axis either way: a large scan's display copy saves downloading the full volume
-    loadVolume(join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'), lowPower ? 256 : 512)
+    loadVolume(versioned(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz', manifest.file_versions), lowPower ? 256 : 512)
       .then(setFullVolume)
       .catch(() => undefined)
   }, [tab, sliceMode, fullVolume, manifest, base, lowPower])
 
   const onLoaded = useCallback((info: { ms: number; triangles: number }) => {
     setModelReady(true)
+    mark('firstMeshFrame')
     performance.mark('ctv-model-ready')
     const total = performance.measure('ctv-load', 'ctv-start', 'ctv-model-ready').duration
     setLoadInfo({ ms: total, triangles: info.triangles })
@@ -384,6 +462,7 @@ export default function App() {
 
   const onDraftLoaded = useCallback((info: { ms: number; triangles: number }) => {
     setModelReady(true)
+    mark('firstMeshFrame')
     ;(window as unknown as { __ctvDraft: unknown }).__ctvDraft = { triangles: info.triangles }
   }, [])
 
@@ -393,6 +472,11 @@ export default function App() {
       // first rendered volume frame, in ms since the page started loading (tests and reports read this)
       ;(window as unknown as { __ctvVolume: unknown }).__ctvVolume = { readyMs: performance.now(), loadMs: s.ms }
     }
+  }, [])
+
+  const onSliceStatus = useCallback((s: { loading: boolean; error?: string }) => {
+    setSliceStatus(s)
+    if (!s.loading && !s.error) mark('slicesReady')
   }, [])
 
   const onPick = useCallback(
@@ -434,7 +518,10 @@ export default function App() {
     [record, structures, unitScale],
   )
   const approved = !!record && isApproved(record, version?.versionHash ?? null)
-  const canEdit = !!reviewer && !reference && !!record
+  // ANN-86: a case shared with me is view-only (the server refuses any change; the UI offers none)
+  const shared = jobStatus?.access === 'shared'
+  const readOnly = reference || orMode || shared
+  const canEdit = !!reviewer && !readOnly && !!record
 
   /** Change the record, recompute its version and log it; an old approval lapses. */
   const commit = useCallback(
@@ -482,12 +569,15 @@ export default function App() {
     const files = ['manifest.json', ...(hasModel(manifest) ? [manifest.combined.web] : []), v.ct ?? 'ct.nii.gz', v.labels ?? 'labels.nii.gz', ...(v.ct_preview ? [v.ct_preview] : []), ...(v.labels_preview ? [v.labels_preview] : [])].map((f) => join(base, f))
     setSaveState(COPY.savingOffline(0, files.length))
     try {
-      const urls = [...new Set([...offlineUrls(files), ...(await builtAssets())])]
-      const r = await saveOffline(urls, (d, t) => setSaveState(COPY.savingOffline(d, t)))
-      if (r.failed.length) throw new Error(`${r.failed.length} files failed`)
-      setSavedAt(r.time)
+      const progress = (d: number, t: number) => setSaveState(COPY.savingOffline(d, t))
+      // an upload is pinned per signed-in user (DW-2 lib/pin.ts); a static sample folder is not user data
+      if (deleteTarget) await pinCase(deleteTarget, { onProgress: progress })
+      else await saveStaticOffline([...new Set([...offlineUrls(files), ...(await builtAssets())])], progress)
+      const time = new Date().toISOString()
+      setSavedAt(time)
+      if (deleteTarget) setPinned(true)
       try {
-        localStorage.setItem(offlineKey, r.time)
+        localStorage.setItem(offlineKey, time)
       } catch {
         /* storage unavailable */
       }
@@ -497,16 +587,53 @@ export default function App() {
     }
   }
 
+  // DW-2 "Pin for OR": keep this upload on the device so it opens with the network down
+  const [pinned, setPinned] = useState(false)
+  const [pinBusy, setPinBusy] = useState<string | null>(null)
+  useEffect(() => {
+    if (!deleteTarget) return
+    void syncOwner().then(() => isPinned(deleteTarget).then(setPinned))
+  }, [deleteTarget])
+  const togglePin = async () => {
+    if (!deleteTarget) return
+    setPinBusy(COPY.pinning(0, 1))
+    try {
+      if (pinned) {
+        await unpinCase(deleteTarget)
+        setPinned(false)
+        setAnnounce(COPY.unpinned)
+      } else {
+        await pinCase(deleteTarget, { onProgress: (d, t) => setPinBusy(COPY.pinning(d, t)) })
+        setPinned(true)
+        setAnnounce(COPY.pinned)
+      }
+      setPinBusy(null)
+    } catch (e) {
+      setPinBusy(COPY.pinFailed((e as Error).message))
+    }
+  }
+  // remember opened uploads (prefetch source) and, once this case is on screen, prefetch the next ones
+  const firstFrame = modelReady || (!!volStatus.ms && !volStatus.loading)
+  useEffect(() => {
+    if (!deleteTarget || !firstFrame) return
+    rememberRecent(deleteTarget)
+    prefetchWhenIdle(deleteTarget)
+  }, [deleteTarget, firstFrame])
+
   const visibleList = useMemo(() => effStates.map((s) => s.visible), [effStates])
   const hovered = hover.index >= 0 ? structures[hover.index] : null
   const sel = selected >= 0 ? structures[selected] : null
-  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct_preview ?? preview.volumes.ct) : ''
+  // DW-2: content-versioned URLs (immutable in the browser cache) when the server lists file hashes
+  const fv = manifest?.file_versions ?? preview?.file_versions
+  const ctUrl = manifest ? versioned(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz', fv) : preview ? versioned(base, preview.volumes.ct_preview ?? preview.volumes.ct, fv) : ''
   // the 3D volume prefers the display-only block-averaged copy: a fraction of the download and GPU memory
   // (a volume-only manifest does not list the render copy the preview published: keep using it)
-  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest
-    ? { ...(preview?.volumes.ct_render ? { ct_render: preview.volumes.ct_render } : {}), ...(manifest.volumes ?? {}) }
+  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string; ct_small?: string } | null = manifest
+    ? { ...(preview?.volumes.ct_render ? { ct_render: preview.volumes.ct_render } : {}), ...(preview?.volumes.ct_small ? { ct_small: preview.volumes.ct_small } : {}), ...(manifest.volumes ?? {}) }
     : (preview?.volumes ?? null)
-  const renderUrl = renderVols ? join(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz') : ''
+  const renderUrl = renderVols ? versioned(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz', fv) : ''
+  // DW-2 progressive volume: the small copy renders first, then the render volume replaces it
+  const smallUrl = renderVols?.ct_small ? versioned(base, renderVols.ct_small, fv) : null
   const scan = useMemo(() => scanInfo(manifest, preview), [manifest, preview])
   const link = useLinkedPosition(manifest, preview)
   const volumeIsCT = scan.ct
@@ -521,6 +648,11 @@ export default function App() {
   const shownDraft = !manifest && !modelFailed && hasModel(draft) ? draft : null
   const meshManifest = manifest ?? shownDraft
   const meshBase = manifest ? base : join(base, DRAFT_DIR)
+  const glbUrl = hasModel(meshManifest) ? versioned(meshBase, meshManifest.combined.web, meshManifest.file_versions) : null
+  // DW-2: start downloading the model as soon as the manifest names it (the 3D view reads the same download)
+  useEffect(() => {
+    if (glbUrl) fetchBuffer(glbUrl).catch(() => undefined)
+  }, [glbUrl])
   // the full-quality pass failed: the draft's structures leave with it (the failure panel explains what happened)
   useEffect(() => {
     if (!modelFailed || !draft) return
@@ -534,7 +666,7 @@ export default function App() {
   const jobOnly = !!job && !manifest && !preview && !!jobStatus && jobStatus.state !== 'done'
   // volume-only results have no labels unless the manifest lists them
   const labelsFile = manifest ? (manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? (scan.volumeOnly ? null : 'labels.nii.gz')) : null
-  const labelsUrl = labelsFile ? join(base, labelsFile) : null
+  const labelsUrl = labelsFile ? versioned(base, labelsFile, fv) : null
 
   // non-CT scans: contrast starts from the result's display window hints, or the data range once loaded
   const [autoWin, setAutoWin] = useState<WindowState | null>(null)
@@ -590,11 +722,185 @@ export default function App() {
       </div>
     ) : null
 
+  // ------------------------------------------------------------------ doctor tools (ANN-85)
+  // never in X-ray mode (ANN-67 C4): an X-ray result returns before any of this is rendered, and loads no workspace
+  const isXray = manifest?.kind === 'xray_2d'
+  const toolsAvailable = !isXray && !!(manifest || preview)
+  const { ws, setWs, state: wsState } = useWorkspace(deleteTarget, toolsAvailable)
+  const sliceToolsOk = tab === 'slices' && slicesOpened && !sliceStatus.loading && !sliceStatus.error && ['axial', 'coronal', 'sagittal', 'multi'].includes(sliceMode)
+  const volumeToolsOk = volumeOpened && !volStatus.loading && !volStatus.error
+  const toolsShown = toolsAvailable && (tab === 'model' ? modelOk : tab === 'slices' ? true : !!renderUrl)
+  const canPlace = tab === 'model' ? modelOk && modelReady : tab === 'slices' ? sliceToolsOk : volumeToolsOk
+  const caseLabel = TOOLS_COPY.caseLabel(((manifest?.study ?? preview?.study)?.study_hash ?? '').slice(0, 8) || 'sample')
+
+  const setPending = (p: Pending | null) => {
+    pendingRef.current = p
+    setPendingState(p)
+  }
+  const setDtool = (t: ActiveTool) => {
+    setDtoolState(t)
+    setPending(null)
+  }
+  // a pending measurement belongs to the view it was started on
+  useEffect(() => {
+    pendingRef.current = null
+    setPendingState(null)
+  }, [tab, sliceMode])
+
+  const onToolPick = (view: ToolView, hit: PickResult) => {
+    if (!dtool || reference) return
+    if (dtool === 'note') {
+      setNoteAt(hit.lps)
+      return
+    }
+    const prev = pendingRef.current
+    const same = prev && prev.view === view && prev.kind === dtool && (view !== 'slices' || prev.plane === hit.plane)
+    const points = same ? [...prev.points, hit.lps] : [hit.lps]
+    if (points.length < POINTS[dtool]) {
+      setPending({ kind: dtool, view, points, plane: hit.plane })
+      return
+    }
+    setPending(null)
+    if (ws.measurements.length >= LIMITS.measurements) return
+    const m = { id: newId('m'), kind: dtool, view, points, ...(view === 'slices' && hit.plane !== undefined ? { plane: hit.plane } : {}), label: '' }
+    setWs((w) => ({ ...w, measurements: [...w.measurements, m] }))
+    setSelectedItem(m.id)
+    setAnnounce(TOOLS_COPY.added(formatValue(dtool, measureValue(dtool, points))))
+  }
+  const onToolMove = (id: string, index: number, hit: PickResult) => {
+    if (reference) return
+    setWs((w) => ({
+      ...w,
+      measurements: w.measurements.map((m) => (m.id === id && (m.view !== 'slices' || m.plane === hit.plane) ? { ...m, points: m.points.map((q, i) => (i === index ? hit.lps : q)) } : m)),
+    }))
+  }
+  const addNote = (text: string | null) => {
+    const at = noteAt
+    setNoteAt(null)
+    if (!text || !at || ws.annotations.length >= LIMITS.annotations) return
+    const a = { id: newId('a'), lps: at, text: text.slice(0, LIMITS.text) }
+    setWs((w) => ({ ...w, annotations: [...w.annotations, a] }))
+    setSelectedItem(a.id)
+    link.fromNote(at)
+    setAnnounce(TOOLS_COPY.added(TOOLS_COPY.note))
+  }
+  const removeItem = (id: string) => {
+    setWs((w) => ({ ...w, measurements: w.measurements.filter((m) => m.id !== id), annotations: w.annotations.filter((a) => a.id !== id), bookmarks: w.bookmarks.filter((b) => b.id !== id) }))
+    if (selectedItem === id) setSelectedItem(null)
+  }
+  /** Bring a point into view: the slices move there (and the model marker, through the linked position). */
+  const goTo = (view: ToolView | null, lps: Vec3) => {
+    if (view) {
+      setTab(view)
+      if (view === 'slices') setSlicesOpened(true)
+      if (view === 'volume') setVolumeOpened(true)
+    }
+    if (link.enabled) link.fromNote(lps)
+    else sliceApi.current?.setCrosshair(lps)
+    if (narrow) setPanelOpen(false)
+  }
+  const captureView = (): ViewState => {
+    const finiteWin = Number.isFinite(win.centre) && Number.isFinite(win.width)
+    const vc = volumeApi.current?.getCamera()
+    return {
+      tab,
+      sliceMode,
+      crosshair: sliceApi.current?.getCrosshair() ?? link.point?.lps ?? null,
+      ...(finiteWin ? { window: { centre: win.centre, width: win.width, preset: win.preset } } : {}),
+      visible: structures.filter((_, i) => effStates[i]?.visible).map((x) => x.id),
+      ...(modelApi.current ? { camera: modelApi.current.getCamera() } : {}),
+      ...(vc ? { volume: { ...vc, preset: volPreset } } : {}),
+    }
+  }
+  captureRef.current = captureView
+  const addBookmark = (name: string) => {
+    if (ws.bookmarks.length >= LIMITS.bookmarks) return
+    const b: Bookmark = { id: newId('b'), name: name.slice(0, LIMITS.name), state: captureView() }
+    setWs((w) => ({ ...w, bookmarks: [...w.bookmarks, b] }))
+    setAnnounce(TOOLS_COPY.added(name))
+  }
+  const restoreView = (b: Bookmark) => {
+    const s = b.state
+    setDtool(null)
+    setTab(s.tab)
+    if (s.tab === 'slices') setSlicesOpened(true)
+    if (s.tab === 'volume') setVolumeOpened(true)
+    if (s.sliceMode) setSliceMode(s.sliceMode as SliceMode)
+    if (s.window && Number.isFinite(s.window.centre) && Number.isFinite(s.window.width) && s.window.width > 0) setWin({ centre: s.window.centre, width: s.window.width, preset: s.window.preset as WindowState['preset'] })
+    if (s.visible) {
+      const vis = new Set(s.visible)
+      setIsolated(-1)
+      setStates((prev) => prev.map((st, i) => ({ ...st, visible: vis.has(structures[i]?.id) })))
+    }
+    if (s.volume?.preset && VOLUME_PRESETS.some((x) => x.name === s.volume!.preset)) setVolPreset(s.volume.preset as VolumePresetName)
+    restoreRef.current = { state: s, until: performance.now() + 10_000, done: new Set() }
+    setRestoreSeq((n) => n + 1)
+    if (narrow) setPanelOpen(false)
+    setAnnounce(TOOLS_COPY.restored(b.name))
+  }
+  // cameras and slice positions are applied once each view is ready (a view may mount only now)
+  useEffect(() => {
+    if (!restoreSeq) return
+    let raf = 0
+    const tick = () => {
+      const r = restoreRef.current
+      if (!r || performance.now() > r.until) return
+      const s = r.state
+      if (s.camera && !r.done.has('camera') && modelApi.current) {
+        modelApi.current.setCamera(s.camera)
+        r.done.add('camera')
+      }
+      if (s.volume && !r.done.has('volume') && volumeApi.current) {
+        volumeApi.current.setCamera(s.volume)
+        r.done.add('volume')
+      }
+      if (s.crosshair && !r.done.has('crosshair') && sliceApi.current) {
+        sliceApi.current.setCrosshair(s.crosshair)
+        r.done.add('crosshair')
+      }
+      const want = (s.camera && modelOk ? 1 : 0) + (s.volume ? 1 : 0) + (s.crosshair ? 1 : 0)
+      if (r.done.size < want) raf = requestAnimationFrame(tick)
+    }
+    tick()
+    return () => cancelAnimationFrame(raf)
+  }, [restoreSeq, modelOk])
+  const doSnapshot = async () => {
+    const ad = tab === 'model' ? (modelReady ? modelApi.current : null) : tab === 'slices' ? (sliceMode === 'oblique' ? null : sliceApi.current) : volumeApi.current
+    if (!ad) return
+    const c = snapshotCanvas(ad, shapesRef.current[tab] ?? [], caseLabel)
+    if (!c) return
+    await download(c, fileName(caseLabel))
+    setAnnounce(TOOLS_COPY.snapshotSaved)
+  }
+  // read-only test hook: the workspace as saved
+  useEffect(() => {
+    ;(window as unknown as { __ctvTools?: unknown }).__ctvTools = { ws, tool: dtool, pending, state: wsState, view: () => captureRef.current?.() }
+  }, [ws, dtool, pending, wsState])
+
+  const toolOverlay = (view: ToolView, active: boolean, adapter: React.RefObject<ModelApi | SliceApi | VolumeApi | null>, place: boolean) => (
+    <ToolOverlay
+      view={view}
+      active={active}
+      adapter={adapter}
+      measurements={ws.measurements}
+      annotations={ws.annotations}
+      pending={pending}
+      selected={selectedItem}
+      tool={dtool}
+      canPlace={place && active}
+      editable={!reference}
+      onPick={onToolPick}
+      onMove={onToolMove}
+      onSelect={setSelectedItem}
+      shapes={shapesRef}
+    />
+  )
+
   // ANN-30: once deleted, nothing of the upload is shown again
   if (deletedAt) return <Deleted deletedAt={deletedAt} />
 
   // a single X-ray (ANN-65): a 2D image only; none of the 3D views apply
-  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={onDeleted} />
+  if (manifest?.kind === 'xray_2d') return <XrayResult base={base} manifest={manifest} job={job ?? deleteTarget} onDeleted={shared ? undefined : onDeleted} caseJob={shared ? null : job} />
   // an X-ray upload: its failure page and its loading state use the X-ray frame, never the CT viewer's (Demo 003)
   if (job && !manifest && isXrayJob(jobStatus)) {
     if (jobStatus!.state === 'failed') return <XrayFailed job={job} status={jobStatus!} onDeleted={onDeleted} onRetried={onRetried} />
@@ -602,8 +908,19 @@ export default function App() {
   }
   if (!jobChecked) return <div className="boot" role="status" aria-busy="true" data-testid="job-checking" />
 
+  const orTab = (t: Tab) => {
+    setTab(t)
+    if (t === 'volume') setVolumeOpened(true)
+    if (t === 'slices') setSlicesOpened(true)
+  }
+  const exitOrUrl = (() => {
+    const u = new URL(location.href)
+    u.searchParams.delete('mode')
+    return u.pathname + u.search
+  })()
+
   return (
-    <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>
+    <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${orMode ? 'or-mode' : ''} ${reviewOpen ? 'review-open' : ''}`}>
       <a className="skip" href="#main">
         {COPY.skip}
       </a>
@@ -614,15 +931,20 @@ export default function App() {
         approved={approved}
         reference={reference}
         offline={{ online, savedAt }}
-        onOpenReview={reference ? undefined : () => setReviewOpen(true)}
+        onOpenReview={readOnly ? undefined : () => setReviewOpen(true)}
         processing={manifest?.processing}
       />
+      {orMode && <OrBar tab={tab} onTab={orTab} job={deleteTarget} online={online} exitUrl={exitOrUrl} />}
+      {shared && <SharedBanner />}
       <header className="topbar">
         <div className="brand">
           <span className="brand-name">{COPY.product}</span>
         </div>
         <nav className="tabs" role="tablist" aria-label={COPY.viewsLabel}>
-          <button role="tab" aria-selected={tab === 'model'} aria-controls="main" onClick={() => setTab('model')}>
+          <button role="tab" aria-selected={tab === 'model'} aria-controls="main" onClick={() => {
+            timeViewSwitch(tab, 'model')
+            setTab('model')
+          }}>
             {COPY.tabModel}
           </button>
           <button
@@ -630,6 +952,7 @@ export default function App() {
             aria-selected={tab === 'slices'}
             aria-controls="main"
             onClick={() => {
+              timeViewSwitch(tab, 'slices')
               setTab('slices')
               setSlicesOpened(true)
             }}
@@ -641,6 +964,7 @@ export default function App() {
             aria-selected={tab === 'volume'}
             aria-controls="main"
             onClick={() => {
+              timeViewSwitch(tab, 'volume')
               setTab('volume')
               setVolumeOpened(true)
             }}
@@ -652,13 +976,29 @@ export default function App() {
           <button className="ghost panel-toggle" aria-expanded={panelOpen} aria-controls="sidebar" onClick={() => setPanelOpen((v) => !v)}>
             {COPY.structures}
           </button>
+          {sharingOn && deleteTarget && !readOnly && jobStatus?.access === 'owner' && jobStatus.state === 'done' && <ShareDialog job={deleteTarget} />}
           {!reference && (
             <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!modelOk}>
               {COPY.downloads}
             </button>
           )}
-          {deleteTarget && !reference && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
-          <a className="new-scan" href="/">
+          {deleteTarget && !readOnly && (manifest || preview) && (
+            <button className="ghost" onClick={() => void togglePin()} aria-pressed={pinned} disabled={!!pinBusy && !pinBusy.startsWith(COPY.pinFailedPrefix)} title={COPY.pinTitle} data-testid="pin-case">
+              {pinned ? COPY.unpinButton : COPY.pinButton}
+            </button>
+          )}
+          {pinBusy && (
+            <span className="pin-status" role="status" data-testid="pin-status">
+              {pinBusy}
+            </span>
+          )}
+          {deleteTarget && !readOnly && <DeleteJob job={deleteTarget} onDeleted={onDeleted} />}
+          {job && (
+            <a className="ghost my-cases" href="/">
+              My cases
+            </a>
+          )}
+          <a className="new-scan" href="/?upload=1">
             New scan
           </a>
         </div>
@@ -674,6 +1014,23 @@ export default function App() {
       )}
 
       <aside id="sidebar" className="sidebar" aria-label={COPY.structures}>
+        {toolsAvailable && (
+          <ToolsPanel
+            ws={ws}
+            editable={!reference}
+            selected={selectedItem}
+            onGoMeasurement={(m) => {
+              setSelectedItem(m.id)
+              goTo(m.view, m.points[m.kind === 'angle' ? 1 : 0])
+            }}
+            onGoNote={(a) => {
+              setSelectedItem(a.id)
+              goTo(null, a.lps)
+            }}
+            onRestore={restoreView}
+            onRemove={removeItem}
+          />
+        )}
         <ProcessingReport report={manifest?.processing} volumeOnly={scan.volumeOnly} />
         {noModel ? (
           <p className="source-note" role="note">
@@ -708,7 +1065,7 @@ export default function App() {
             structures={structures}
             states={effStates}
             excluded={excluded}
-            readOnly={reference}
+            readOnly={readOnly}
             selected={selected}
             onToggle={(i) => setStates((p) => p.map((s, k) => (k === i ? { ...s, visible: !s.visible } : s)))}
             onOpacity={(i, o) => setStates((p) => p.map((s, k) => (k === i ? { ...s, opacity: o } : s)))}
@@ -733,6 +1090,21 @@ export default function App() {
       </aside>
 
       <main id="main" className="main" tabIndex={-1}>
+        {toolsShown && (
+          <ToolsBar
+            tool={dtool}
+            onTool={setDtool}
+            canPlace={canPlace}
+            editable={!reference}
+            step={pending && pending.view === tab ? pending.points.length : 0}
+            saveState={wsState}
+            bookmarkCount={ws.bookmarks.length}
+            onBookmark={addBookmark}
+            onSnapshot={() => void doSnapshot()}
+            noteAt={!!noteAt}
+            onNote={addNote}
+          />
+        )}
         {error && (
           <div className="error" role="alert">
             <strong>{COPY.errorTitle}</strong> {error}
@@ -766,23 +1138,6 @@ export default function App() {
                     {COPY.cutMode[m]}
                   </button>
                 ))}
-              </div>
-              <div className="group" role="group" aria-label="Measure">
-                <button
-                  aria-pressed={measuring}
-                  title="Measure a straight-line distance: click two points on the model"
-                  onClick={() => {
-                    setMeasuring((m) => !m)
-                    setMeasurePts([])
-                  }}
-                >
-                  Measure
-                </button>
-                {measuring && (
-                  <span className="hint" role="status">
-                    {measurePts.length === 0 ? 'Click the first point' : measurePts.length === 1 ? 'Click the second point' : 'Click again to start a new measurement'}
-                  </span>
-                )}
               </div>
               </>)}
             </div>
@@ -826,7 +1181,7 @@ export default function App() {
               <Suspense fallback={null}>
                 <ModelView
                   key={manifest ? 'final' : 'draft'}
-                  glbUrl={join(meshBase, meshManifest.combined.web)}
+                  glbUrl={glbUrl!}
                   structures={structures}
                   states={effStates}
                   volume={volume}
@@ -850,23 +1205,17 @@ export default function App() {
                   erasures={erasures}
                   hoverEnabled={!reference}
                   orientEl={orientRef}
-                  measuring={modelOk && measuring}
-                  measurePts={modelOk ? measurePts : []}
-                  onMeasure={(p) => setMeasurePts((prev) => (prev.length >= 2 ? [p] : [...prev, p]))}
-                  measureEl={measureRef}
+                  toolActive={modelOk && !!dtool}
+                  apiRef={modelOk ? modelApi : undefined}
                   onLocate={modelOk && link.enabled ? (pt) => link.fromModel([pt.x, pt.y, pt.z]) : undefined}
                   marker={modelOk ? link.gltf : null}
                 />
               </Suspense>
             )}
             <OrientationMarkers ref={orientRef} />
+            {orMode && <p className="or-gestures">{CARE.orGestures}</p>}
             {modelOk && modelReady && <PositionReadout link={link} />}
-            <svg ref={measureRef} className="measure-layer" aria-hidden={measurePts.length === 0} />
-            {measuring && measurePts.length === 2 && (
-              <p className="sr-only" role="status">
-                {`Distance ${(measurePts[0].distanceTo(measurePts[1]) * 1000).toFixed(1)} millimetres`}
-              </p>
-            )}
+            {modelOk && toolOverlay('model', tab === 'model' && modelReady, modelApi, modelReady)}
             {(modelOk || shownDraft) && !modelReady && !error && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
@@ -1033,6 +1382,7 @@ export default function App() {
               <Suspense fallback={null}>
                 <VolumeView
                   url={renderUrl}
+                  smallUrl={smallUrl}
                   ct={volumeIsCT}
                   range={scan.range}
                   preset={volPreset}
@@ -1042,6 +1392,7 @@ export default function App() {
                   dark={dark}
                   markerLps={link.point?.lps ?? null}
                   onStatus={onVolumeStatus}
+                  apiRef={volumeApi}
                 />
               </Suspense>
             )}
@@ -1063,6 +1414,7 @@ export default function App() {
             )}
             <p className="slice-hint">{COPY.volumeHint}</p>
             <PositionReadout link={link} />
+            {volumeOpened && renderUrl && toolOverlay('volume', tab === 'volume', volumeApi, volumeToolsOk)}
           </div>
         </section>
 
@@ -1129,11 +1481,12 @@ export default function App() {
                   dark={dark}
                   zoomSeq={zoomSeq}
                   focusPointLps={findingFocus}
-                  onStatus={setSliceStatus}
+                  onStatus={onSliceStatus}
                   ct={volumeIsCT}
                   linkPoint={link.point}
                   onCrosshair={link.fromSlices}
                   onGrid={link.setSliceGrid}
+                  apiRef={sliceApi}
                 />
               </Suspense>
             )}
@@ -1156,6 +1509,7 @@ export default function App() {
             )}
             <p className="slice-hint">{sliceMode === 'oblique' ? COPY.obliqueHint : COPY.sliceHint}</p>
             {sliceMode !== 'oblique' && <PositionReadout link={link} />}
+            {sliceMode !== 'oblique' && slicesOpened && toolOverlay('slices', tab === 'slices', sliceApi, sliceToolsOk)}
           </div>
         </section>
       </main>
@@ -1184,7 +1538,7 @@ export default function App() {
       {showDownloads && modelOk && (
         <Downloads manifest={manifest} structures={structures} base={base} approved={approved} onClose={() => setShowDownloads(false)} />
       )}
-      {reviewOpen && record && !reference && (
+      {reviewOpen && record && !readOnly && (
         <ReviewPanel
           record={record}
           structures={structures}

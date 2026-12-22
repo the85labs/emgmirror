@@ -1,3 +1,5 @@
+import { fetchBuffer } from './fetchCache'
+
 // SHA-256 helpers (crypto.subtle runs off the main thread).
 export async function sha256(data: ArrayBuffer | Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
@@ -11,9 +13,10 @@ async function fetchHash(url: string): Promise<string> {
   return sha256(await r.arrayBuffer())
 }
 
-/** Hash of the result as delivered: manifest + web model bytes. */
+/** Hash of the result as delivered: manifest + web model bytes. The model's bytes come from the same download the 3D
+ * view used (DW-2: before, this downloaded the whole model a second time, uncached). */
 export async function modelHash(manifestUrl: string, glbUrl: string): Promise<string> {
-  const [a, b] = await Promise.all([fetchHash(manifestUrl), fetchHash(glbUrl)])
+  const [a, b] = await Promise.all([fetchHash(manifestUrl), fetchBuffer(glbUrl).then(sha256)])
   return sha256(`manifest:${a}\nmodel:${b}`)
 }
 

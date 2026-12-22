@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
 import { rememberUploadName } from '../lib/jobs'
 import { emit } from '../lib/events'
+import { prefetchWhenIdle } from '../lib/prefetch'
+import { registerSW } from '../lib/offline'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
 import { xrayUploadRefusal } from '../xray/uploadChecks'
 import { XRAY_ACCEPT, XRAY_ENTRY } from './xrayEntry'
+import { SharedWithMe } from '../care/ShareDialog'
 
 type Phase =
   | { kind: 'idle' }
@@ -173,13 +176,21 @@ async function packFolder(files: File[]): Promise<Blob> {
   return new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' })
 }
 
-export default function UploadHome() {
+/** `library`: the user has a case library (ANN-82); the header then links back to it. */
+export default function UploadHome({ library = false }: { library?: boolean } = {}) {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [drag, setDrag] = useState(false)
   // ANN-77: null until the notice is agreed to; the file picker is not rendered before that
   const [consent, setConsent] = useState<ConsentRecord | null>(null)
   const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
+
+  // DW-2: once the home screen is up, warm the browser cache with the most recent cases (low priority), and
+  // register the service worker so the viewer shell is available offline
+  useEffect(() => {
+    void registerSW()
+    prefetchWhenIdle()
+  }, [])
   const folderRef = useRef<HTMLInputElement>(null)
   const xrayRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
@@ -284,6 +295,11 @@ export default function UploadHome() {
     <div className="home">
       <header className="home-top">
         <span className="home-brand">CT to 3D</span>
+        {library && (
+          <a className="home-back" href="/">
+            My cases
+          </a>
+        )}
         <span className="home-ruo">Research use only. Not for diagnosis or surgical planning.</span>
       </header>
       <main className="home-main">
@@ -426,6 +442,7 @@ export default function UploadHome() {
             </button>
           </div>
         )}
+        <SharedWithMe />
       </main>
     </div>
   )

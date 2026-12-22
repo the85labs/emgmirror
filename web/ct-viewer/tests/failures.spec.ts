@@ -44,7 +44,7 @@ test('a job that failed before the preview shows the reason, Retry and Upload a 
   await expect(panel).toContainText('The scan is too large for the current processing worker.')
   await expect(panel).toContainText('Suggested: Retry later, or upload a smaller series.')
   await expect(page.getByRole('alert')).toHaveCount(0) // no generic "could not read the result" error
-  await expect(panel.getByRole('link', { name: 'Upload a different series' })).toHaveAttribute('href', '/')
+  await expect(panel.getByRole('link', { name: 'Upload a different series' })).toHaveAttribute('href', '/?upload=1')
 
   await panel.getByRole('button', { name: 'Retry' }).click()
   // the page restarts on the re-queued job and waits for the scan to be read

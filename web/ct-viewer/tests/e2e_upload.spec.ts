@@ -178,7 +178,10 @@ test('upload a DICOM ZIP to the real server, open the preview, Point-click a bon
   const t0 = Date.now()
 
   // ---- upload page: consent, CT, choose the ZIP (one series: no series picker)
+  // ANN-82: a signed-in user lands on My cases (empty on this fresh server); New upload opens the upload page
   await page.goto(`${base}/`)
+  await expect(page.getByTestId('cases-empty')).toBeVisible()
+  await page.getByRole('button', { name: 'New upload' }).click()
   await expect(page.getByRole('heading', { name: 'Upload a CT scan. Get a 3D model.' })).toBeVisible()
   await acceptNotice(page)
   await page.getByRole('radio', { name: 'CT' }).check()

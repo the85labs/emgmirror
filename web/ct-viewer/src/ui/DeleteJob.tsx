@@ -85,7 +85,7 @@ export function Deleted({ deletedAt }: { deletedAt: string }) {
         <time dateTime={deletedAt}>{COPY.deletedAt(deletedAt)}</time>
       </p>
       <p>
-        <a className="button-link" href="/">
+        <a className="button-link" href="/?upload=1">
           {COPY.deletedNext}
         </a>
       </p>

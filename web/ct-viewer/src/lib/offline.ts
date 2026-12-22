@@ -1,4 +1,4 @@
-// Service-worker registration and "save this result for offline use".
+// Service-worker registration and "save this result for offline use" (static folders; uploads: pin.ts).
 export async function registerSW(): Promise<ServiceWorkerRegistration | null> {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return null
   try {
@@ -32,33 +32,25 @@ export function offlineUrls(resultFiles: string[]): string[] {
   return [...new Set(all.map((u) => new URL(u, location.href).href))]
 }
 
-async function controller(): Promise<ServiceWorker | null> {
-  if (!('serviceWorker' in navigator)) return null
-  if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller
-  await navigator.serviceWorker.ready
-  if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller
-  await new Promise((r) => {
-    navigator.serviceWorker.addEventListener('controllerchange', r, { once: true })
-    setTimeout(r, 3000)
-  })
-  return navigator.serviceWorker.controller
-}
-
-export async function saveOffline(urls: string[], onProgress: (done: number, total: number) => void): Promise<{ failed: string[]; time: string }> {
-  const sw = await controller()
-  return new Promise((resolve, reject) => {
-    if (!sw) {
-      reject(new Error('offline storage is not ready; reload the page once and try again'))
-      return
+/**
+ * Keep a static, non-user result folder (the bundled sample or demo) and the viewer shell offline, in the shell
+ * cache the service worker answers from. Uploads are pinned per user with `pin.ts` instead (DW-2).
+ */
+export async function saveStaticOffline(urls: string[], onProgress: (done: number, total: number) => void): Promise<void> {
+  if (typeof caches === 'undefined') throw new Error('offline storage needs a secure connection')
+  const cache = await caches.open('ctv-shell-v2')
+  let done = 0
+  const failed: string[] = []
+  for (const u of urls) {
+    if (/\/results\/[0-9a-f]{24}\//.test(new URL(u, location.href).pathname)) continue // user data: never here
+    try {
+      const r = await fetch(u, { cache: 'reload' })
+      if (!r.ok) throw new Error(String(r.status))
+      await cache.put(u, r)
+    } catch {
+      failed.push(u)
     }
-    const onMsg = (e: MessageEvent) => {
-      if (e.data?.type === 'save-progress') onProgress(e.data.done, e.data.total)
-      if (e.data?.type === 'save-done') {
-        navigator.serviceWorker.removeEventListener('message', onMsg)
-        resolve({ failed: e.data.failed, time: e.data.time })
-      }
-    }
-    navigator.serviceWorker.addEventListener('message', onMsg)
-    sw.postMessage({ type: 'save', urls })
-  })
+    onProgress(++done, urls.length)
+  }
+  if (failed.length) throw new Error(`${failed.length} files failed`)
 }

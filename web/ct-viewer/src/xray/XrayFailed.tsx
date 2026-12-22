@@ -11,7 +11,7 @@ export function isXrayJob(st: JobStatus | null | undefined): boolean {
 }
 
 /** The X-ray page frame (dark page, "2D X-ray" header, Delete): no CT tabs, toolbars or CT footer copy. */
-export function XrayFrame({ job, onDeleted, testId, children }: { job?: string | null; onDeleted?: (at: string) => void; testId: string; children: ReactNode }) {
+export function XrayFrame({ job, caseJob, onDeleted, testId, children }: { job?: string | null; caseJob?: string | null; onDeleted?: (at: string) => void; testId: string; children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
   }, [])
@@ -20,6 +20,11 @@ export function XrayFrame({ job, onDeleted, testId, children }: { job?: string |
       <header>
         <span className="xray-label">{C.frameLabel}</span>
         <span className="xray-ruo">{C.frameNote}</span>
+        {caseJob && (
+          <a className="xray-cases" href="/">
+            My cases
+          </a>
+        )}
         {job && onDeleted && <DeleteJob job={job} onDeleted={onDeleted} />}
       </header>
       <main id="main">{children}</main>
@@ -30,7 +35,7 @@ export function XrayFrame({ job, onDeleted, testId, children }: { job?: string |
 /** An X-ray job that failed or was refused (Demo 003): the server's message in the X-ray frame, with a way on. */
 export default function XrayFailed({ job, status, onDeleted, onRetried }: { job: string; status: JobStatus; onDeleted: (at: string) => void; onRetried: () => void }) {
   return (
-    <XrayFrame job={job} onDeleted={onDeleted} testId="xray-failed">
+    <XrayFrame job={job} caseJob={job} onDeleted={onDeleted} testId="xray-failed">
       <div className="xc xray-failed" role="alert">
         <JobFailed job={job} status={status} title={C.failedTitle} note={C.failedNote} onRetried={onRetried} xray />
       </div>

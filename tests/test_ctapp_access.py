@@ -74,6 +74,8 @@ def _job_urls(job: str) -> list[tuple[str, str]]:
         ("GET", f"/api/jobs/{job}"),
         ("GET", f"/api/jobs/{job}/series"),
         ("PUT", f"/api/jobs/{job}/part?n=0"),
+        ("GET", f"/api/jobs/{job}/workspace"),  # ANN-85: the doctor workspace is owner-only by the same pattern
+        ("PUT", f"/api/jobs/{job}/workspace"),
         ("POST", f"/api/jobs/{job}/start"),
         ("POST", f"/api/jobs/{job}/retry"),
         ("POST", f"/api/jobs/{job}/xray/confirm"),  # ANN-30 AC 1: covered by pattern, whether or not merged yet
@@ -193,10 +195,14 @@ def test_confirm_route_is_owner_only_by_pattern(data):
 
 
 def test_job_responses_are_not_cached(data):
+    """Job API answers are never cached. Result files (DW-2, ANN-83, revising this AC) are cached privately only:
+    revalidated each time unless the URL names the content hash; the full contract is in test_ctapp_cache.py."""
     client = TestClient(server.app)
     job = _done_xray(client, ALICE)
-    for url in (f"/api/jobs/{job}", f"/results/{job}/xray.png", f"/results/{job}/manifest.json"):
-        assert client.get(url, headers=ALICE).headers["cache-control"] == "no-store", url
+    assert client.get(f"/api/jobs/{job}", headers=ALICE).headers["cache-control"] == "no-store"
+    for url in (f"/results/{job}/xray.png", f"/results/{job}/manifest.json"):
+        cc = client.get(url, headers=ALICE).headers["cache-control"]
+        assert cc == "private, no-cache", url  # never public/shared; revalidated, so access is re-checked
 
 
 # ------------------------------------------------------------------ AC 4: dev mode only by flag, localhost only

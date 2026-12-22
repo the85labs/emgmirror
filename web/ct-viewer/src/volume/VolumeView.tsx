@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import NiiVue from '@niivue/niivue/webgl2'
 import { VOLUME_PRESETS, type VolumePresetName } from '../lib/windows'
 import type { ViewPreset } from '../model/ModelView'
-import { lpsToRas, type Vec3 } from '../lib/coords'
+import { lpsToRas, rasToLps, type Vec3 } from '../lib/coords'
+import type { ViewAdapter } from '../tools/overlay'
 import { fitScale } from './framing'
+import { mark } from '../lib/timings'
 
 // Direct volume rendering of the scan itself (no segmentation): NiiVue's 3D render tile.
 
@@ -57,6 +59,8 @@ export interface VolumeClip {
 
 export interface VolumeViewProps {
   url: string
+  /** DW-2 progressive loading: a small copy of the same volume (`ct_small`) rendered first, while `url` loads */
+  smallUrl?: string | null
   /** HU presets apply only to CT; other modalities are shown in grey */
   ct: boolean
   /** non-CT only: initial display range from the result's window hints (otherwise the data range) */
@@ -68,7 +72,14 @@ export interface VolumeViewProps {
   dark: boolean
   /** linked position (ANN-28) in LPS mm: shown as NiiVue's 3D crosshair in the render, hidden when null */
   markerLps?: Vec3 | null
-  onStatus: (s: { loading: boolean; error?: string; ms?: number }) => void
+  onStatus: (s: { loading: boolean; error?: string; ms?: number; stage?: 'small' | 'full' }) => void
+  /** doctor tools (ANN-85): point picking on the render, projection, capture and the camera for bookmarks */
+  apiRef?: React.MutableRefObject<VolumeApi | null>
+}
+
+export interface VolumeApi extends ViewAdapter {
+  getCamera(): { azimuth: number; elevation: number; scale: number }
+  setCamera(c: { azimuth: number; elevation: number; scale: number }): void
 }
 
 function presetOf(name: VolumePresetName) {
@@ -80,8 +91,12 @@ export default function VolumeView(p: VolumeViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const nvRef = useRef<NiiVue | null>(null)
   const [ready, setReady] = useState(false)
+  /** bumped when the full volume replaces the small one, so display settings are applied to it again */
+  const [swap, setSwap] = useState(0)
   /** the zoom last applied by the fit; the view is re-fitted on resize only while the zoom is still this value */
   const fitRef = useRef(1)
+  const propsRef = useRef(p)
+  propsRef.current = p
 
   useEffect(() => {
     let cancelled = false
@@ -98,14 +113,17 @@ export default function VolumeView(p: VolumeViewProps) {
     nvRef.current = nv
     const t0 = performance.now()
     p.onStatus({ loading: true })
+    const small = p.smallUrl && p.smallUrl !== p.url ? p.smallUrl : null
+    const volOf = (url: string) =>
+      p.ct
+        ? { url, name: 'ct.nii.gz', ...presetOf(propsRef.current.preset) }
+        : { url, name: 'volume.nii.gz', colormap: 'gray', ...(propsRef.current.range ? { calMin: propsRef.current.range.low, calMax: propsRef.current.range.high } : {}) }
+    const afterFrame = () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
     ;(async () => {
       try {
         await nv.attachToCanvas(canvas.current!)
         for (const [name, cm] of Object.entries(COLORMAPS)) nv.addColormap(name, cm)
-        const vol = p.ct
-          ? { url: p.url, name: 'ct.nii.gz', ...presetOf(p.preset) }
-          : { url: p.url, name: 'volume.nii.gz', colormap: 'gray', ...(p.range ? { calMin: p.range.low, calMax: p.range.high } : {}) }
-        await nv.loadVolumes([vol] as never)
+        await nv.loadVolumes([volOf(small ?? p.url)] as never)
         if (cancelled) return
         nv.isLegendVisible = false
         nv.sliceType = RENDER
@@ -117,19 +135,38 @@ export default function VolumeView(p: VolumeViewProps) {
         nv.azimuth = cam.azimuth
         nv.elevation = cam.elevation
         applyFit(nv)
+        if (propsRef.current.apiRef) propsRef.current.apiRef.current = volumeApi(nv as FrameNv, canvas.current!)
         setReady(true)
-        p.onStatus({ loading: false, ms: performance.now() - t0 })
+        await afterFrame()
+        if (cancelled) return
+        mark('firstVolumeFrame')
+        if (!small) mark('fullVolumeFrame')
+        p.onStatus({ loading: false, ms: performance.now() - t0, stage: small ? 'small' : 'full' })
+        if (small) {
+          // the full-resolution volume loads as an overlay under the small one's render, then takes its place:
+          // the view never goes blank and keeps the camera, zoom and cut
+          await nv.addVolume(volOf(p.url) as never)
+          if (cancelled) return
+          await nv.removeVolume(0)
+          if (cancelled) return
+          setSwap((n) => n + 1)
+          await afterFrame()
+          if (cancelled) return
+          mark('fullVolumeFrame')
+          p.onStatus({ loading: false, ms: performance.now() - t0, stage: 'full' })
+        }
       } catch (err) {
         p.onStatus({ loading: false, error: `Could not load the 3D volume: ${(err as Error)?.message ?? err}` })
       }
     })()
     return () => {
       cancelled = true
+      if (propsRef.current.apiRef) propsRef.current.apiRef.current = null
       nv.destroy()
       nvRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.url, p.ct])
+  }, [p.url, p.smallUrl, p.ct])
 
   /** Default framing: the whole volume on screen, centred. */
   function applyFit(nv: NiiVue) {
@@ -190,20 +227,20 @@ export default function VolumeView(p: VolumeViewProps) {
     const nv = nvRef.current
     if (!nv || !ready || !p.ct) return
     void nv.setVolume(0, presetOf(p.preset))
-  }, [p.preset, p.ct, ready])
+  }, [p.preset, p.ct, ready, swap])
 
   useEffect(() => {
     const nv = nvRef.current
     if (!nv || !ready || p.ct || !p.range) return
     void nv.setVolume(0, { calMin: p.range.low, calMax: p.range.high })
-  }, [p.range?.low, p.range?.high, p.ct, ready])
+  }, [p.range?.low, p.range?.high, p.ct, ready, swap])
 
   useEffect(() => {
     const nv = nvRef.current
     if (!nv || !ready) return
     // a depth beyond the volume switches the plane off
     nv.setClipPlane(p.clip.on ? [p.clip.depth, p.clip.azimuth, p.clip.elevation] : [2, 0, 0])
-  }, [p.clip, ready])
+  }, [p.clip, ready, swap])
 
   useEffect(() => {
     const nv = nvRef.current
@@ -233,7 +270,7 @@ export default function VolumeView(p: VolumeViewProps) {
     // read-only test hook: the render crosshair in LPS mm, or null when hidden
     ;(window as unknown as { __ctvVolumeCrosshair?: unknown }).__ctvVolumeCrosshair = mk ? lpsToRas(nv.getCrosshairPos()) : null
     nv.is3DCrosshairVisible = !!mk
-  }, [mk, ready])
+  }, [mk, ready, swap])
 
   useEffect(() => {
     const nv = nvRef.current
@@ -242,4 +279,41 @@ export default function VolumeView(p: VolumeViewProps) {
   }, [p.dark, ready])
 
   return <canvas ref={canvas} className="slice-canvas" data-testid="volume-render" aria-hidden="true" />
+}
+
+/** The doctor tools' view of the 3D volume (ANN-85): a tap depth-picks the first drawn voxel under it. */
+function volumeApi(nv: FrameNv, canvas: HTMLCanvasElement): VolumeApi {
+  const anv = nv as unknown as {
+    clientToCanvas(x: number, y: number): [number, number] | null
+    pickAt(x: number, y: number): Promise<[number, number, number] | null>
+    mm2renderNDC(mm: [number, number, number]): [number, number] | null
+    getCanvasImage(): ImageData | null
+  }
+  return {
+    canvas: () => canvas,
+    async pick(clientX, clientY) {
+      const c = anv.clientToCanvas(clientX, clientY)
+      if (!c) return null
+      const mm = await anv.pickAt(c[0], c[1])
+      return mm ? { lps: rasToLps([mm[0], mm[1], mm[2]]) } : null
+    },
+    project(points) {
+      const [l, t, w, h] = renderTile(nv, canvas)
+      const s = canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 1
+      const out = []
+      for (const p of points) {
+        const ndc = anv.mm2renderNDC(lpsToRas(p))
+        if (!ndc) return []
+        out.push({ x: (l + (ndc[0] + 1) * 0.5 * w) / s, y: (t + (1 - ndc[1]) * 0.5 * h) / s })
+      }
+      return [out]
+    },
+    capture: () => anv.getCanvasImage(),
+    getCamera: () => ({ azimuth: nv.azimuth, elevation: nv.elevation, scale: nv.scaleMultiplier }),
+    setCamera(c) {
+      nv.azimuth = c.azimuth
+      nv.elevation = c.elevation
+      nv.scaleMultiplier = c.scale
+    },
+  }
 }

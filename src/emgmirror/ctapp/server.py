@@ -15,7 +15,8 @@ needs a signed-in user, asserted by the authenticating reverse proxy the server 
 answer is 401. Each job stores ``owner_id`` (a hash of the identity) and any other user gets 404. ``CTAPP_DEV=1``
 runs without the proxy as a fixed local user and only on localhost (the socket address, not the ``Host`` header);
 requests a local tunnel relays (forwarding headers) need ``CTAPP_DEV_TUNNEL=1`` as well (Demo 003, ``auth``).
-Job responses are ``Cache-Control: no-store``.
+Job API responses are ``Cache-Control: no-store``; result files are cached privately by content hash (DW-2,
+``http_cache``).
 
 Deletion and retention (ANN-30): ``DELETE /api/jobs/{job}`` removes the whole job folder of any kind (stopping
 its worker first) and returns the deletion time. A background sweeper (every ``CTAPP_SWEEP_INTERVAL_S``, default
@@ -32,15 +33,23 @@ Consent (ANN-77): ``POST /api/jobs`` requires ``consent_at`` (ISO 8601) and ``no
 the user agreed to, and stores both in the job's ``status.json``; without them it refuses with 400, unless
 ``CTAPP_DEV=1``.
 
+Second-opinion access (ANN-86, ``sharing``; off unless ``CTAPP_SHARING=1``): the owner can give one named
+signed-in user read-only access to one finished case (``POST/DELETE /api/jobs/{job}/shares``); ``GET /api/shared``
+lists the cases shared with the caller. A grantee may only read the job status and result files; any write is 403.
+Flag off: the share endpoints answer 404 and stored grants are ignored.
+
 Research use, not for diagnosis or surgical planning.
 """
 from __future__ import annotations
 
 import contextlib
+import gzip
+import hashlib
 import json
 import math
 import os
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -49,10 +58,10 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth
+from emgmirror.ctapp import audit, auth, cases, http_cache, sharing
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -108,6 +117,13 @@ RENDER_MAX_DIM = 512
 # once segmented, ``labels_preview.nii.gz`` on the same grid. Segmentation and meshing use the full volume.
 DISPLAY_MAX_DIM = 512
 SERIES_FILE = "series.json"
+# DW-2 (ANN-83) progressive 3D volume: a small display copy (at most SMALL_MAX_DIM voxels per axis and
+# SMALL_MAX_VOXELS in total, near-isotropic block means, int16 HU kept) published with the preview. The viewer
+# renders it first (a few hundred kB, so a first 3D frame within the latency budget on a 4G link) and swaps in
+# ``ct_render`` once that has arrived. Display only, like ``ct_render``.
+SMALL_FILE = "ct_small.nii.gz"
+SMALL_MAX_DIM = 128
+SMALL_MAX_VOXELS = 1_000_000
 
 
 def _job_dir(job: str) -> Path:
@@ -126,6 +142,7 @@ def _status(d: Path, **kw) -> dict:
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(st))
     tmp.replace(f)
+    cases.refresh(d, st)  # ANN-82: keep the case library's summary in step with the job
     return st
 
 
@@ -271,6 +288,7 @@ def delete_job_data(job: str, who: str, action: str = "delete") -> str:
     and the audit log stores a one-way ``job_ref``."""
     store = _storage()
     st = store.read_status(job)
+    grants = sharing.read(store.path(job))  # ANN-86: grants live in the job folder and go with it
     with _CANCEL_LOCK:
         _CANCELLED.add(job)
     if _CURRENT["job"] == job:
@@ -285,6 +303,8 @@ def delete_job_data(job: str, who: str, action: str = "delete") -> str:
         _audit(who, job, "consent-kept", job_id_hash=auth.job_ref(job), consent_at=st.get("consent_at"),
                notice_version=st.get("notice_version"), deleted_at=deleted_at)
     _audit(who, job, action)
+    for g in grants:
+        _audit(who, job, "unshare", grantee=g["grantee"])
     _log(job, "deleted" if action == "delete" else "deleted by the retention schedule")
     return deleted_at
 
@@ -363,11 +383,18 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
     if route_for(d) == "CT":
         return False
     m = write_volume_only_result(job, d, volume)
+    changed = False
     if (d / "result" / "ct_preview.nii.gz").exists():  # a large scan: slice views read the display copy
         m["volumes"]["ct_preview"] = "ct_preview.nii.gz"
+        changed = True
+    if (d / "result" / SMALL_FILE).exists():  # DW-2: the progressive 3D volume's first, small step
+        m["volumes"]["ct_small"] = SMALL_FILE
+        changed = True
+    if changed:
         _write_json(d / "result" / "manifest.json", m)
     _status(d, state="done", step="done", seconds=round(time.time() - t0))
     _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
+    _warm_file_versions(d / "result")
     return True
 
 
@@ -469,6 +496,27 @@ def _render_volume(src: Path, dst: Path, max_voxels: int = RENDER_MAX_VOXELS, ma
             "shrink_factors_xyz": factors, "source_grid": _grid(img), "output_grid": _grid(out)}
 
 
+def _small_volume(img, dst: Path, max_voxels: int = SMALL_MAX_VOXELS, max_dim: int = SMALL_MAX_DIM) -> dict | None:
+    """Write the small first step of the progressive 3D volume (DW-2), or ``None`` when ``img`` is already that
+    small (the viewer then has nothing to gain from a second, smaller download). Block means, as ``_render_volume``,
+    in the source pixel type so the HU presets apply unchanged. A failure is logged and never blocks the preview."""
+    import SimpleITK as sitk
+
+    try:
+        factors = _render_factors(img.GetSize(), img.GetSpacing(), max_voxels, max_dim)
+        if all(f == 1 for f in factors):
+            return None
+        out = sitk.BinShrink(img, factors)  # keeps the pixel type (int16 HU for CT; MR float stays float)
+        sitk.WriteImage(out, str(dst), True)
+        return {"operation": "block-average downsample: first step of the progressive 3D volume",
+                "resampled": True, "shrink_factors_xyz": factors, "output_grid": _grid(out),
+                "bytes": dst.stat().st_size}
+    except Exception as e:  # noqa: BLE001
+        dst.unlink(missing_ok=True)
+        print(f"[ctapp] small preview volume failed: {type(e).__name__}", flush=True)
+        return None
+
+
 def _display_volume(img, dst: Path, max_dim: int | None = None) -> dict | None:
     """Write a slice-view display copy when an axis exceeds ``max_dim`` (default ``DISPLAY_MAX_DIM``) voxels;
     ``None`` when not needed.
@@ -504,6 +552,7 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
         res.mkdir(exist_ok=True)
         shutil.copy2(ct, res / "ct.nii.gz")
         img = sitk.ReadImage(str(ct))  # read once for both display copies
+        small = _small_volume(img, res / SMALL_FILE)
         render = _render_volume(ct, res / "ct_render.nii.gz", img=img)
         display = _display_volume(img, res / "ct_preview.nii.gz")
         del img
@@ -514,6 +563,8 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
         intake_file = d / "intake.json"
         intake = json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None
         volumes = {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"}
+        if small:
+            volumes["ct_small"] = SMALL_FILE
         if display:
             volumes["ct_preview"] = "ct_preview.nii.gz"
         doc = {
@@ -523,16 +574,19 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "volumes": volumes,
             "grid": _grid(reader),
             "render_volume": render,
+            **({"small_volume": small} if small else {}),
             **({"display_volume": display} if display else {}),
             "intake": intake,
             "warnings": notices(intake),
             "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
         }
         _write_json(res / PREVIEW_FILE, doc)
+        cases.make_thumbnail(d)  # ANN-82: the case library shows the scan while it is still being processed
         seconds = round(time.time() - t0, 1)
         _status(d, step="preview_ready", preview={"ready": True, "file": PREVIEW_FILE,
                                                   "url": f"/results/{job}/", "seconds": seconds})
         _log(job, f"preview ready in {seconds:.1f}s")
+        _warm_file_versions(res)
     except Exception as e:  # noqa: BLE001 - the preview is an enhancement; segmentation still runs
         _log(job, f"preview failed: {type(e).__name__}")
 
@@ -740,12 +794,25 @@ def _process(job: str) -> None:
     _CURRENT["job"] = job
     try:
         _process_job(job)
+        if not _cancelled(job):
+            _finished(job)
     finally:
         _CURRENT["job"] = None
         if _cancelled(job):  # deleted meanwhile: a step may have recreated files after the delete
             _storage().delete(job)
             with _CANCEL_LOCK:
                 _CANCELLED.discard(job)
+
+
+def _finished(job: str) -> None:
+    """ANN-82: once a job ends (done or failed), make its library thumbnail and refresh its summary (kind, region
+    from the result). Both are conveniences: a failure here never changes the job's outcome."""
+    d = JOBS / job
+    if not d.is_dir():
+        return
+    if _storage().read_status(job).get("state") == "done":
+        cases.make_thumbnail(d)
+    cases.refresh(d, deep=True)
 
 
 def _process_job(job: str) -> None:
@@ -776,90 +843,7 @@ def _process_job(job: str) -> None:
         if FAST:
             cmd.append("--fast")
         _run(cmd, job, d)
-        _status(d, step="building 3D")
-        res = d / "result"
-        labels_native = seg / "labels_native.nii.gz"
-        labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
-        mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
-        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
-             job, d, ok_if=res / "manifest.json", env=MESH_ENV)
-        if not (res / "ct.nii.gz").exists():  # normally already published with the preview
-            shutil.copy2(ct, res / "ct.nii.gz")
-        if labels_to_ct["resampled"]:
-            shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
-        shutil.copy2(labels_native, res / "labels.nii.gz")
-        display_labels = None
-        if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
-            display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
-                                                  res / "labels_preview.nii.gz")
-        model_input = seg / "image.nii.gz"
-        if model_input.exists():
-            shutil.copy2(model_input, res / "model_input.nii.gz")
-        m = json.loads((res / "manifest.json").read_text())
-        m.setdefault("volumes", {})
-        m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
-        if (res / "ct_render.nii.gz").exists():
-            m["volumes"]["ct_render"] = "ct_render.nii.gz"
-        if display_labels is not None:
-            m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
-        m["stage"] = "complete"
-        m.setdefault("modality", "CT")
-        if labels_to_ct["resampled"]:
-            m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
-        if model_input.exists():
-            m["volumes"]["model_input"] = "model_input.nii.gz"
-        intake_file = d / "intake.json"
-        if intake_file.exists():
-            m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
-            from emgmirror.ctapp.hu_check import notices
-            extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
-            if extra:  # ANN-61: plain notices the viewer shows next to the images
-                m["warnings"] = [*m.get("warnings", []), *extra]
-        labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
-        provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
-        plan = provenance_doc.get("plan", {})
-        m["processing"] = {
-            "profile": SEGMENTATION_PROFILE,
-            "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
-            "planned_regions": plan.get("planning_regions", {}),
-            "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
-            "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
-            "model_runs": [
-                {key: run[key] for key in ("source", "status", "seconds") if key in run}
-                for run in provenance_doc.get("models", [])
-            ],
-            "warnings": labels_doc.get("qc", {}).get("warnings", []),
-            "geometry": {
-                "viewer_volume": "ct.nii.gz",
-                "viewer_labels": "labels.nii.gz",
-                "viewer_grid": "canonical intake CT grid",
-                "labels_to_ct_grid": labels_to_ct,
-                "mesh_grid_preparation": mesh_grid,
-                "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
-                "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
-                **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
-                    "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
-            },
-        }
-        analysis_file = res / "analysis.json"
-        if not analysis_file.exists():
-            analysis_file.write_text(json.dumps({
-                "version": 1,
-                "status": "not_scheduled",
-                "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
-                "findings": [],
-                "warnings": ["No finding-analysis adapter is configured for this job."],
-            }, indent=2), encoding="utf-8")
-        m["analysis"] = {"file": "analysis.json"}
-        from emgmirror.ctapp.failures import partial_reasons
-
-        reasons = partial_reasons(provenance_doc, labels_doc)
-        m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
-        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
-        _write_json(res / "manifest.json", m)
-        shutil.rmtree(seg, ignore_errors=True)
-        _status(d, state="done", step="done", seconds=round(time.time() - t0))
-        _log(job, f"done in {time.time() - t0:.0f}s")
+        _finish_ct(job, d, ct, seg, t0)
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
         if isinstance(e, JobCancelled) or _cancelled(job):
             _log(job, "stopped: the job was deleted")
@@ -889,6 +873,101 @@ def _xray_failure(d: Path, message: str) -> bool:
     return message in known or message.startswith("The image is too large")
 
 
+def _finish_ct(job: str, d: Path, ct: Path, seg: Path, t0: float) -> None:
+    """Mesh a segmented CT and write the final ``result/manifest.json`` (the job is then ``done``).
+
+    ``seg`` holds the segmentation engine's output (``labels.nii.gz``, ``labels.json``, ``provenance.json`` and,
+    optionally, ``image.nii.gz``). Split out of ``_process_job`` so the latency fixture
+    (``scripts/make_latency_fixture.py``) runs exactly this path on reference labels."""
+    _status(d, step="building 3D")
+    res = d / "result"
+    labels_native = seg / "labels_native.nii.gz"
+    labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
+    mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
+    _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
+         job, d, ok_if=res / "manifest.json", env=MESH_ENV)
+    if not (res / "ct.nii.gz").exists():  # normally already published with the preview
+        shutil.copy2(ct, res / "ct.nii.gz")
+    if labels_to_ct["resampled"]:
+        shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
+    shutil.copy2(labels_native, res / "labels.nii.gz")
+    display_labels = None
+    if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
+        display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
+                                              res / "labels_preview.nii.gz")
+    model_input = seg / "image.nii.gz"
+    if model_input.exists():
+        shutil.copy2(model_input, res / "model_input.nii.gz")
+    m = json.loads((res / "manifest.json").read_text())
+    m.setdefault("volumes", {})
+    m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
+    if (res / "ct_render.nii.gz").exists():
+        m["volumes"]["ct_render"] = "ct_render.nii.gz"
+    if (res / SMALL_FILE).exists():
+        m["volumes"]["ct_small"] = SMALL_FILE
+    if display_labels is not None:
+        m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
+    m["stage"] = "complete"
+    m.setdefault("modality", "CT")
+    if labels_to_ct["resampled"]:
+        m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
+    if model_input.exists():
+        m["volumes"]["model_input"] = "model_input.nii.gz"
+    intake_file = d / "intake.json"
+    if intake_file.exists():
+        m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
+        from emgmirror.ctapp.hu_check import notices
+        extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
+        if extra:  # ANN-61: plain notices the viewer shows next to the images
+            m["warnings"] = [*m.get("warnings", []), *extra]
+    labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
+    provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
+    plan = provenance_doc.get("plan", {})
+    m["processing"] = {
+        "profile": SEGMENTATION_PROFILE,
+        "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
+        "planned_regions": plan.get("planning_regions", {}),
+        "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
+        "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
+        "model_runs": [
+            {key: run[key] for key in ("source", "status", "seconds") if key in run}
+            for run in provenance_doc.get("models", [])
+        ],
+        "warnings": labels_doc.get("qc", {}).get("warnings", []),
+        "geometry": {
+            "viewer_volume": "ct.nii.gz",
+            "viewer_labels": "labels.nii.gz",
+            "viewer_grid": "canonical intake CT grid",
+            "labels_to_ct_grid": labels_to_ct,
+            "mesh_grid_preparation": mesh_grid,
+            "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
+            "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
+            **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
+                "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
+        },
+    }
+    analysis_file = res / "analysis.json"
+    if not analysis_file.exists():
+        analysis_file.write_text(json.dumps({
+            "version": 1,
+            "status": "not_scheduled",
+            "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
+            "findings": [],
+            "warnings": ["No finding-analysis adapter is configured for this job."],
+        }, indent=2), encoding="utf-8")
+    m["analysis"] = {"file": "analysis.json"}
+    from emgmirror.ctapp.failures import partial_reasons
+
+    reasons = partial_reasons(provenance_doc, labels_doc)
+    m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
+    m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
+    _write_json(res / "manifest.json", m)
+    shutil.rmtree(seg, ignore_errors=True)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done in {time.time() - t0:.0f}s")
+    _warm_file_versions(res)
+
+
 def _worker() -> None:
     while True:
         job = work.get()
@@ -906,6 +985,7 @@ _SWEEPER = start_sweeper()
 
 # ------------------------------------------------------------------ access control (ANN-30)
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_SHARE_PATH = re.compile(r"^/api/(?:shared(?:/.*)?|jobs/[^/]+/shares(?:/.*)?)$")
 
 
 def _audit_action(method: str, path: str) -> str | None:
@@ -914,7 +994,10 @@ def _audit_action(method: str, path: str) -> str | None:
         return None
     if method in ("GET", "HEAD"):
         return "download" if path.startswith("/results/") else "view"
-    for suffix, action in (("/confirm", "confirm"), ("/part", "upload"), ("/start", "start"), ("/retry", "retry")):
+    if method == "PATCH" and path.startswith("/api/cases/"):
+        return "case-update"
+    for suffix, action in (("/workspace", "workspace"), ("/confirm", "confirm"), ("/part", "upload"),
+                           ("/start", "start"), ("/retry", "retry")):
         if path.endswith(suffix):
             return action
     return "view"
@@ -922,12 +1005,18 @@ def _audit_action(method: str, path: str) -> str | None:
 
 @app.middleware("http")
 async def access_control(request: Request, call_next):
-    """Sign-in, per-owner access, no-store caching and the audit entry for every job route and result file.
+    """Sign-in, per-owner access, caching headers and the audit entry for every job route and result file.
+
+    API answers and every refusal are ``no-store``. A result file the owner may read keeps the private caching
+    its route set (``http_cache``: immutable for a content-versioned URL, otherwise revalidated each time).
 
     Matching is by path prefix (``auth.PROTECTED_PREFIXES``), so routes added later under ``/api/jobs/{job}/...``
     (e.g. ``POST /api/jobs/{job}/xray/confirm``) are covered without changes here. Not signed in: 401. Unknown
     job or someone else's job: 404 (job ids cannot be probed)."""
     path = request.url.path
+    if _SHARE_PATH.match(path) and not sharing.enabled():
+        # ANN-86 flag off: the share endpoints do not exist (same answer signed in or not)
+        return JSONResponse({"detail": "Not Found"}, 404, headers=_NO_STORE)
     if not auth.requires_user(path):
         response = await call_next(request)
         if path.startswith("/api/"):
@@ -943,20 +1032,45 @@ async def access_control(request: Request, call_next):
         return JSONResponse({"detail": "Sign in to continue."}, 401, headers=_NO_STORE)
     owner = auth.owner_id(user)
     request.state.owner = owner
+    request.state.access = "owner"
     job = auth.job_in_path(path)
     if job is not None:
         store = _storage()
         if len(job) != 24 or not set(job) <= JOB_ID_CHARS or not store.exists(job):
             return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
         if store.read_status(job).get("owner_id") != owner:
-            _audit(owner, job, "denied", status=404)
-            return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+            # ANN-86: a grantee of this case (flag on) may read it; everyone else gets the ANN-30 404
+            if not (sharing.enabled() and sharing.is_grantee(store.path(job), owner)):
+                _audit(owner, job, "denied", status=404)
+                return JSONResponse({"detail": "not found"}, 404, headers=_NO_STORE)
+            if not sharing.grantee_may(request.method, path):
+                status = 404 if request.method in ("GET", "HEAD") else 403
+                _audit(owner, job, "shared-denied", status=status)
+                detail = "not found" if status == 404 else "This case was shared with you to view only."
+                return JSONResponse({"detail": detail}, status, headers=_NO_STORE)
+            request.state.access = "shared"
     response = await call_next(request)
-    response.headers.update(_NO_STORE)
+    # a shared case is never cached by the browser, so a revoked grant leaves no copy to reopen (ANN-86)
+    if request.state.access == "shared" or not _cacheable_result(path, response):
+        response.headers.update(_NO_STORE)
     action = _audit_action(request.method, path) if job is not None else None
+    if action and request.state.access == "shared":
+        action = "shared-download" if action == "download" else "shared-view"
     if action:
         _audit(owner, job, action, status=response.status_code)
     return response
+
+
+def _cacheable_result(path: str, response) -> bool:
+    """A successful result-file answer keeps the private caching its route chose (DW-2, ``http_cache``); every
+    API answer, every error and every refusal stays ``no-store``."""
+    return (path.startswith("/results/") and response.status_code in (200, 206, 304)
+            and response.headers.get("cache-control", "").startswith("private"))
+
+
+def _warm_file_versions(res: Path) -> None:
+    """Hash the result files and make their gzip copies now, in the worker (``http_cache.warm``)."""
+    http_cache.warm(res, res.parent / http_cache.CACHE_DIR)
 
 
 DEV_TUNNEL_REFUSED = ("Development mode serves this computer only. To run a supervised demo through a tunnel, "
@@ -967,6 +1081,20 @@ def _owner(request: Request) -> str:
     owner = getattr(request.state, "owner", None)
     if not owner:  # the middleware sets it on every job route; never act on a job without it
         raise HTTPException(401, "Sign in to continue.")
+    return owner
+
+
+def _access(request: Request) -> str:
+    """``"owner"`` or ``"shared"`` (ANN-86 grantee), as set by ``access_control``."""
+    return getattr(request.state, "access", "owner")
+
+
+def _require_owner(request: Request) -> str:
+    """The owner of the job in the path. The middleware never lets a grantee reach an owner route; refused here
+    again in case a route is reached some other way."""
+    owner = _owner(request)
+    if _access(request) != "owner":
+        raise HTTPException(403, "This case was shared with you to view only.")
     return owner
 
 
@@ -1127,7 +1255,7 @@ def retry_job(job: str):
     up = next(d.glob("upload.*"), None)
     if up is None or not up.stat().st_size:
         raise HTTPException(410, "The upload is no longer stored. Upload the scan again.")
-    for sub in ("result", "seg", "seg_draft", "input_package"):
+    for sub in ("result", "seg", "seg_draft", "input_package", http_cache.CACHE_DIR):
         shutil.rmtree(d / sub, ignore_errors=True)
     for key in ("error", "error_class", "action", "retryable", "preview", "draft", "seconds"):
         st.pop(key, None)
@@ -1135,41 +1263,191 @@ def retry_job(job: str):
     tmp = (d / "status.json").with_suffix(".tmp")
     tmp.write_text(json.dumps(st))
     tmp.replace(d / "status.json")
+    cases.refresh(d, st, deep=True)  # the failed attempt's result (and thumbnail) are gone
     work.put(job)
     _log(job, f"re-queued (retry {retries + 1})")
     return {"job": job, "state": "queued", "position": work.qsize()}
 
 
 @app.get("/api/jobs/{job}")
-def job_status(job: str):
+def job_status(job: str, request: Request):
     d = _job_dir(job)
     st = json.loads((d / "status.json").read_text())
     st["steps"] = STEPS
+    if _access(request) == "shared":  # ANN-86: a grantee sees the case, not who owns it or the consent record
+        return {**sharing.public_status(st), "access": "shared"}
+    st["access"] = "owner"
     return st
 
 
 @app.delete("/api/jobs/{job}")
-def delete_job(job: str, request: Request):
+def delete_job(job: str, request: Request, response: Response):
     """Delete a job of any kind (X-ray, CT, MR) and everything it produced, also while it is queued or running.
-    Returns the deletion time; afterwards every route and result URL of the job answers 404."""
-    owner = _owner(request)
+    Returns the deletion time; afterwards every route and result URL of the job answers 404 (for grantees too).
+
+    ``Clear-Site-Data: "cache"`` makes the browser drop its HTTP cache for this site, so result files it cached
+    (DW-2 immutable caching) are not kept after the delete (ANN-30 AC 9). The viewer also clears Cache Storage
+    and any offline pin of the job (``web/ct-viewer/src/lib/pin.ts``)."""
+    owner = _require_owner(request)
     _job_dir(job)
     deleted_at = delete_job_data(job, owner, "delete")
+    response.headers["Clear-Site-Data"] = '"cache"'
     return {"deleted": job, "deleted_at": deleted_at}
 
 
+# ------------------------------------------------------------------ case library (ANN-82)
+@app.get("/api/cases")
+def list_cases(request: Request):
+    """Every CT, MR and X-ray job of the signed-in user, newest first (``cases.list_cases``). Reads only each
+    job's small ``summary.json``, never a scan or manifest."""
+    owner = _owner(request)
+    return {"cases": cases.list_cases(JOBS, owner)}
+
+
+@app.patch("/api/cases/{job}")
+async def update_case(job: str, request: Request):
+    """Set the case's ``label`` and/or ``last_view`` (owner only: anyone else gets 404 from ``access_control``)."""
+    _owner(request)
+    d = _job_dir(job)
+    try:
+        body = json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    try:
+        return cases.update(d, body)
+    except cases.CaseError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @app.get("/results/{job}/{path:path}")
-def result_file(job: str, path: str):
-    root = (_job_dir(job) / "result").resolve()
+def result_file(job: str, path: str, request: Request):
+    """One file of the job's result folder (owner only, see ``access_control``), with DW-2 caching
+    (``http_cache``): a strong content-hash ETag; ``immutable`` for ``?v=<that etag>``, otherwise revalidated;
+    JSON documents carry ``file_versions`` and are always revalidated; gzip when accepted."""
+    d = _job_dir(job)
+    root = (d / "result").resolve()
     f = (root / path).resolve()
     if root not in f.parents or not f.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(f, headers=dict(_NO_STORE))
+    gz_ok = http_cache.accepts_gzip(request.headers.get("accept-encoding"))
+    inm = request.headers.get("if-none-match")
+    vary = {"Vary": "Accept-Encoding"}
+    if f.suffix == ".json":
+        body = http_cache.with_file_versions(f.read_bytes(), root, f.parent)
+        tag = hashlib.sha256(body).hexdigest()[:32]
+        encode = gz_ok and len(body) >= http_cache.GZIP_MIN_BYTES
+        etag = f'"{tag}.gz"' if encode else f'"{tag}"'
+        headers = {"ETag": etag, "Cache-Control": http_cache.REVALIDATE, **vary}
+        if http_cache.if_none_match(inm, etag):
+            return Response(status_code=304, headers=headers)
+        if encode:
+            body = gzip.compress(body, compresslevel=6, mtime=0)
+            headers["Content-Encoding"] = "gzip"
+        return Response(body, media_type="application/json", headers=headers)
+    tag = http_cache.etag_for(f)
+    cc = http_cache.IMMUTABLE if request.query_params.get("v") == tag else http_cache.REVALIDATE
+    packed = http_cache.gzip_copy(f, tag, d / http_cache.CACHE_DIR) if gz_ok and http_cache.compressible(f) else None
+    etag = f'"{tag}.gz"' if packed else f'"{tag}"'
+    headers = {"ETag": etag, "Cache-Control": cc, **(vary if http_cache.compressible(f) else {})}
+    if http_cache.if_none_match(inm, etag):
+        return Response(status_code=304, headers=headers)
+    if packed:
+        import mimetypes
+
+        media = "model/gltf-binary" if f.suffix == ".glb" else (mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+        return FileResponse(packed, media_type=media, headers={**headers, "Content-Encoding": "gzip"})
+    return FileResponse(f, headers=headers)
 
 
 @app.get("/api/health")
 def health():
     return JSONResponse({"ok": True, "queue": work.qsize()})
+
+
+# ------------------------------------------------------------------ second-opinion access (ANN-86, flagged)
+def _share_target(body) -> str:
+    """The grantee hash from a request body ``{"email": ...}`` (hashed with ``auth.owner_id``, never stored) or
+    ``{"grantee": <hash>}`` (revoke from the grant list)."""
+    if isinstance(body, dict):
+        email = body.get("email")
+        if isinstance(email, str) and email.strip():
+            if not sharing.valid_email(email):
+                raise HTTPException(400, "Enter the e-mail address the person signs in with.")
+            return auth.owner_id(email)
+        grantee = body.get("grantee")
+        if isinstance(grantee, str) and len(grantee) == 32 and set(grantee) <= JOB_ID_CHARS:
+            return grantee
+    raise HTTPException(400, "Enter the e-mail address the person signs in with.")
+
+
+async def _json_body(request: Request):
+    try:
+        return json.loads(await request.body() or b"null")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _grant_view(g: dict) -> dict:
+    return {"grantee": g["grantee"], "granted_at": g.get("granted_at")}
+
+
+@app.get("/api/jobs/{job}/shares")
+def list_shares(job: str, request: Request):
+    """The owner's grants for this case (grantee hashes only; the e-mail address is never stored)."""
+    _require_owner(request)
+    return {"job": job, "shares": [_grant_view(g) for g in sharing.read(_job_dir(job))]}
+
+
+@app.post("/api/jobs/{job}/shares")
+async def add_share(job: str, request: Request):
+    """Give one named signed-in user read-only access to this finished case: body ``{"email": "..."}``."""
+    owner = _require_owner(request)
+    d = _job_dir(job)
+    grantee = _share_target(await _json_body(request))
+    if grantee == owner:
+        raise HTTPException(400, "This is your own case. Enter the other person's e-mail address.")
+    if json.loads((d / "status.json").read_text()).get("state") != "done":
+        raise HTTPException(409, "A case can be shared once it has finished processing.")
+    try:
+        g, created = sharing.grant(d, grantee)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if created:
+        _audit(owner, job, "share", grantee=grantee, status=200)
+    return {"job": job, "share": _grant_view(g), "created": created}
+
+
+@app.delete("/api/jobs/{job}/shares")
+async def remove_share(job: str, request: Request, grantee: str | None = None):
+    """Revoke a grant (body ``{"email": ...}`` or ``{"grantee": <hash>}``, or ``?grantee=<hash>``). Grants are
+    re-read on every request, so access ends with the grantee's next request."""
+    owner = _require_owner(request)
+    d = _job_dir(job)
+    target = _share_target({"grantee": grantee} if grantee else await _json_body(request))
+    if not sharing.revoke(d, target):
+        raise HTTPException(404, "This case is not shared with that person.")
+    _audit(owner, job, "unshare", grantee=target, status=200)
+    return {"job": job, "revoked": target}
+
+
+@app.get(auth.SHARED_PATH)
+def shared_with_me(request: Request):
+    """Cases other users shared with the signed-in user (job id, kind, state, created, shared). Never who owns
+    them. The case library (DW-1) lists these; the upload page shows a simple list until then."""
+    me = _owner(request)
+    store = _storage()
+    out = []
+    for job in store.list_jobs():
+        g = next((g for g in sharing.read(store.path(job)) if g["grantee"] == me), None)
+        if g is None:
+            continue
+        st = store.read_status(job)
+        if st.get("owner_id") == me:
+            continue
+        out.append({"job": job, "kind": st.get("kind"), "state": st.get("state"), "created": st.get("created"),
+                    "granted_at": g.get("granted_at"), "access": "shared"})
+    out.sort(key=lambda c: c.get("granted_at") or 0, reverse=True)
+    return {"cases": out}
 
 
 # ------------------------------------------------------------------ X-ray confirm (ANN-67)
@@ -1195,12 +1473,63 @@ async def xray_confirm(job: str, request: Request):
         entry = confirm(d, body)
     except ConfirmError as exc:
         raise HTTPException(exc.status, exc.message) from None
+    cases.refresh(d, deep=True)  # ANN-82: the library shows the confirmed body area
     _log(job, f"x-ray confirmed ({entry['by']})")
     return {"job": job, "xray_confirmed": entry}
 
 
+@app.post("/api/session/clear-cache")
+def clear_browser_cache():
+    """Ask the browser to drop its HTTP cache for this site (``Clear-Site-Data: "cache"``). The viewer calls it
+    when the signed-in user changes (``cache_key`` in ``/api/config`` differs from the last one it saw), so result
+    files cached for one user are never served from the cache to another on a shared browser (DW-2)."""
+    return Response(status_code=204, headers={"Clear-Site-Data": '"cache"'})
+
+
+def _cache_key(request: Request) -> str | None:
+    """A per-user key for the viewer's on-device caches (DW-2 prefetch and "Pin for OR"): a one-way hash of the
+    owner id, so caches of different users never mix. ``None`` when nobody is signed in."""
+    user = auth.identity(request.headers)
+    if user is None:
+        return None
+    return hashlib.sha256(f"ctv-cache:{auth.owner_id(user)}".encode()).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------ doctor workspace (ANN-85)
+def _workspace_job(job: str) -> Path:
+    from emgmirror.ctapp.workspace import WorkspaceError
+
+    d = _job_dir(job)
+    st = json.loads((d / "status.json").read_text()) if (d / "status.json").exists() else {}
+    if st.get("kind") == "xray":  # ANN-67 C4: no measurement tools on an X-ray
+        e = WorkspaceError("Not available for X-ray images.", 409)
+        raise HTTPException(e.status, e.message)
+    return d
+
+
+@app.get("/api/jobs/{job}/workspace")
+def get_workspace(job: str):
+    """Measurements, notes and bookmarked views of this upload (owner only, via ``access_control``)."""
+    from emgmirror.ctapp import workspace
+
+    return workspace.read(_workspace_job(job))
+
+
+@app.put("/api/jobs/{job}/workspace")
+async def put_workspace(job: str, request: Request):
+    """Replace the workspace. The note text is the doctor's own: it is not logged and not audited."""
+    from emgmirror.ctapp import workspace
+
+    d = _workspace_job(job)
+    try:
+        doc = workspace.parse(await request.body())
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    return {"ok": True, "saved_at": workspace.write(d, doc)}
+
+
 @app.get("/api/config")
-def public_config():
+def public_config(request: Request):
     """Public settings the UI words its copy from: retention statements come only from here (AC 12).
 
     ``retention_days`` is ``null`` until the ANN-79 owner sets ``CTAPP_RETENTION_DAYS``; the UI then makes no
@@ -1213,6 +1542,12 @@ def public_config():
         "keep_consent_after_delete": keep_consent_after_delete(),
         # ANN-77 notice: words ``retention_days`` above (the one retention value) and shows this contact
         "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
+        # DW-2: the key the viewer's offline pins and prefetch cache are stored under (per signed-in user)
+        "cache_key": _cache_key(request),
+        # ANN-82: this server has ``GET /api/cases``; the viewer prefetches the newest cases from it (DW-2)
+        "case_library": True,
+        # ANN-86: second-opinion access is on (``CTAPP_SHARING=1``); the UI shows its controls only then
+        "sharing": sharing.enabled(),
     }
 
 

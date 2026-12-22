@@ -1,3 +1,5 @@
+import { forgetCase } from './pin'
+import { dropBuffers } from './fetchCache'
 // Deleting an upload and the public app config (ANN-30).
 
 /** `DELETE /api/jobs/{job}`: removes the upload and everything made from it. Returns the server's deletion time. */
@@ -39,7 +41,8 @@ export function uploadName(job: string): string | null {
 /**
  * After a delete: drop every copy of the job this browser holds. Cache Storage entries (the offline service
  * worker's cache included) for `/results/<job>/` and `/api/jobs/<job>`, the "saved for offline" marker and the
- * remembered file name. Works when there is no service worker or no Cache Storage (non-secure origins).
+ * remembered file name, the offline pin (DW-2) and in-memory downloads. The server's delete answer also carries
+ * `Clear-Site-Data: "cache"`, which empties the browser's HTTP cache. Works when there is no service worker or no Cache Storage (non-secure origins).
  */
 export async function forgetJob(job: string): Promise<number> {
   let removed = 0
@@ -63,6 +66,8 @@ export async function forgetJob(job: string): Promise<number> {
   } catch {
     /* no service worker */
   }
+  await forgetCase(job) // DW-2: its offline pin and the recent-case list
+  dropBuffers(job)
   for (const store of [localStorage, sessionStorage]) {
     try {
       for (let i = store.length - 1; i >= 0; i--) {
