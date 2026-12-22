@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { caseUrl, loadCases, updateCase, type Case } from './api'
+import { prefetchWhenIdle } from '../lib/prefetch'
 import './cases.css'
 
 // ANN-82 (DW-1): "My cases" is the first screen for a signed-in user. Every upload (CT, MRI, X-ray), newest first;
@@ -57,6 +58,7 @@ export default function CaseLibrary({ initial, onNewUpload }: { initial: Case[];
   useEffect(() => {
     document.documentElement.dataset.theme = 'dark'
     document.title = 'My cases · CT to 3D'
+    prefetchWhenIdle() // DW-2: the newest cases open from this device's cache
   }, [])
 
   // follow cases that are still being processed

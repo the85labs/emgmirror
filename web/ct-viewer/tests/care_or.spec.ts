@@ -2,7 +2,7 @@
 import { expect, test, type CDPSession, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { BOX_A, JOB_A, serveCases, syntheticCase } from './care_helpers'
+import { BOX_A, CACHE_KEY, JOB_A, serveCases, syntheticCase } from './care_helpers'
 
 const SHOTS = !!process.env.SCREENSHOTS
 const OUT = path.join(import.meta.dirname, '..', '..', '..', 'docs', 'ct_platform', 'results', 'img', 'ANN-86')
@@ -117,13 +117,17 @@ test('OR mode: Pin for OR calls the pin API and the offline indicator follows th
   await pin.tap()
   await expect(pin).toHaveAttribute('aria-pressed', 'true')
   await expect(pin).toHaveText('Pinned for OR')
-  expect(await page.evaluate((j) => localStorage.getItem(`ctv-pin:${j}`), JOB_A)).not.toBeNull()
+  // the case's files are really on the device (DW-2), not only marked as pinned
+  const pinnedFiles = () =>
+    page.evaluate(async ([k, j]) => (await (await caches.open(`ctv-pin-${k}`)).keys()).map((r) => new URL(r.url).pathname).filter((p) => p.includes(j)), [CACHE_KEY, JOB_A])
+  expect(await pinnedFiles()).toEqual(expect.arrayContaining([`/results/${JOB_A}/manifest.json`, `/results/${JOB_A}/combined_web.glb`]))
   await expect(page.getByTestId('or-offline')).toHaveText('Online')
   await context.setOffline(true)
   await expect(page.getByTestId('or-offline')).toHaveText('Offline. This case is pinned to this device.')
   await pin.tap() // unpin
   await expect(pin).toHaveAttribute('aria-pressed', 'false')
   await expect(page.getByTestId('or-offline')).toHaveText('Offline. This case is not pinned; some views may not load.')
+  expect(await pinnedFiles()).toEqual([])
   if (SHOTS) await page.screenshot({ path: path.join(OUT, 'or_mode_ipad_offline.png') })
   await context.setOffline(false)
   await expect(page.getByTestId('or-offline')).toHaveText('Online')

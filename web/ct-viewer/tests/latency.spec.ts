@@ -264,7 +264,7 @@ test.describe('offline pin', () => {
     await expect.poll(() => page.evaluate(() => localStorage.getItem('ctv-recent-cases') ?? '')).toContain(JOB)
     await page.goto(`${base}/`)
     await page.waitForFunction(() => Array.isArray((window as unknown as { __ctvPrefetched?: string[] }).__ctvPrefetched), null, { timeout: 30_000 })
-    expect(await page.evaluate(() => (window as unknown as { __ctvPrefetched: string[] }).__ctvPrefetched)).toEqual([JOB])
+    expect(await page.evaluate(() => (window as unknown as { __ctvPrefetched: string[] }).__ctvPrefetched)).toContain(JOB) // the newest cases of the library (ANN-82)
     const urls = await page.evaluate(() => performance.getEntriesByType('resource').map((e) => e.name))
     expect(urls.some((u) => u.includes(`/results/${JOB}/manifest.json`))).toBe(true)
     expect(urls.some((u) => u.includes(`/results/${JOB}/ct_small.nii.gz?v=`))).toBe(true)

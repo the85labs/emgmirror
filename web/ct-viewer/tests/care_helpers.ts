@@ -158,9 +158,11 @@ export async function serveCases(page: Page, cases: SyntheticCase[], config: { s
     if (name === 'combined_web.glb') return r.fulfill({ body: c.glb, contentType: 'model/gltf-binary' })
     return r.fulfill({ status: 404, body: '' })
   })
-  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: null, auth: 'proxy', sharing: !!config.sharing } }))
+  await page.route('**/api/config', (r) => r.fulfill({ json: { retention_days: null, auth: 'proxy', sharing: !!config.sharing, cache_key: CACHE_KEY } }))
 }
 
+/** the signed-in user's cache key (`/api/config`): names the browser cache that holds their pinned cases */
+export const CACHE_KEY = 'testuser00000001'
 export const JOB_A = 'a1a1a1a1a1a1a1a1a1a1a1a1'
 export const JOB_B = 'b2b2b2b2b2b2b2b2b2b2b2b2'
 export const BOX_A: Box = { min: [-20, -25, -40], max: [16, 25, 40] }

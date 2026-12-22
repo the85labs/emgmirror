@@ -52,8 +52,8 @@ jobs:
   viewer:
     name: viewer
     runs-on: ubuntu-24.04
-    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL
-    timeout-minutes: 20
+    # ANN-67 adds ~100 WebGL X-ray tests (B3 gallery, B5 side guardrail) on software GL; the doctor workspace adds ~60 more
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web/ct-viewer

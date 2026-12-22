@@ -1544,6 +1544,8 @@ def public_config(request: Request):
         "grievance_contact": os.environ.get("CTAPP_GRIEVANCE_CONTACT", "").strip() or None,
         # DW-2: the key the viewer's offline pins and prefetch cache are stored under (per signed-in user)
         "cache_key": _cache_key(request),
+        # ANN-82: this server has ``GET /api/cases``; the viewer prefetches the newest cases from it (DW-2)
+        "case_library": True,
         # ANN-86: second-opinion access is on (``CTAPP_SHARING=1``); the UI shows its controls only then
         "sharing": sharing.enabled(),
     }
