@@ -52,7 +52,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from emgmirror.ctapp import audit, auth, storage
+from emgmirror.ctapp import audit, auth, gpu_dispatch, storage
 from emgmirror.ctapp.storage import LocalDiskStorage
 from emgmirror.ctseg.config import SegConfig
 from emgmirror.ctapp.version import router as version_router
@@ -62,6 +62,14 @@ WEB = Path(os.environ.get("CTAPP_WEB", Path(__file__).resolve().parents[3] / "we
 MAX_UPLOAD = int(os.environ.get("CTAPP_MAX_UPLOAD_MB", "1500")) * 1024 * 1024
 FAST = os.environ.get("CTAPP_FAST", "0") == "1"
 DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
+# ANN-51: "web" (default) serves the app and runs the queue; "worker" is the GPU Cloud Run Job (gpu_worker.py),
+# which imports this module for the pipeline steps only and starts no queue thread or retention sweeper.
+ROLE = os.environ.get("CTAPP_ROLE", "web")
+# A Cloud Run Job that segments and meshes CT scans on a GPU; empty = the web service does it itself.
+GPU_JOB = gpu_dispatch.job_name()
+# A dispatched scan still "running" this long after it was started is reported as failed (the execution was
+# lost: its task timeout plus a margin).
+GPU_DEADLINE_S = int(os.environ.get("CTAPP_GPU_DEADLINE_S", "4200"))
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
 ENABLE_MOOSE = os.environ.get("CTAPP_ENABLE_MOOSE", "1").lower() not in {"0", "false", "no"}
 # ANN-73: on CPU, a coarse bone model (TotalSegmentator ``total`` 3 mm) is published first so the user is not
@@ -90,6 +98,7 @@ async def _lifespan(_app):
     _refuse_dev_on_public_host()
     _warn_dev_tunnel()
     store = _storage()
+    _check_gpu_config(store)
     if isinstance(store, storage.MirroredStorage):  # after a redeploy, continue the audit log kept in the bucket
         store.restore_file(AUDIT_LOG, "audit.log")
     yield
@@ -138,8 +147,14 @@ def _sync(job: str) -> None:
     logged and retried at the next status update; it never fails the job."""
     store = _storage()
     if isinstance(store, storage.MirroredStorage):
+        if ROLE == "worker":
+            _GONE_CHECKED.pop(job, None)  # always ask before uploading: never put a deleted job back
+            if _cancelled(job):
+                return
         try:
             store.sync(job)
+            if ROLE == "worker" and store.gone(job, auth.job_ref(job)):  # deleted while uploading
+                store.delete(job)
         except Exception as e:  # noqa: BLE001
             print(f"[ctapp] storage sync failed: {type(e).__name__}", flush=True)
 
@@ -210,7 +225,29 @@ class JobCancelled(Exception):
 
 def _cancelled(job: str) -> bool:
     with _CANCEL_LOCK:
-        return job in _CANCELLED
+        if job in _CANCELLED:
+            return True
+    if ROLE == "worker" and _gone_from_bucket(job):  # deleted on the web service while the GPU step ran
+        with _CANCEL_LOCK:
+            _CANCELLED.add(job)
+        return True
+    return False
+
+
+_GONE_CHECKED: dict[str, float] = {}
+
+
+def _gone_from_bucket(job: str, every: float = 10.0) -> bool:
+    """Worker role: has the job been deleted from the bucket? Asked at most every ``every`` seconds."""
+    store = _storage()
+    now = time.monotonic()
+    if not isinstance(store, storage.MirroredStorage) or now - _GONE_CHECKED.get(job, -every) < every:
+        return False
+    _GONE_CHECKED[job] = now
+    try:
+        return store.gone(job, auth.job_ref(job))
+    except Exception:  # noqa: BLE001 - a storage hiccup is not a delete
+        return False
 
 
 def _check_cancel(job: str) -> None:
@@ -304,6 +341,12 @@ def delete_job_data(job: str, who: str, action: str = "delete") -> str:
         _CANCELLED.add(job)
     if _CURRENT["job"] == job:
         _kill_job_processes(job)
+    if st.get("worker") == "gpu" and isinstance(store, storage.MirroredStorage):
+        # stop the GPU worker too: the marker makes it stop and remove anything it uploads after this point
+        store.mark_deleted(auth.job_ref(job))
+        execution = _EXECUTIONS.pop(job, None)
+        if execution:
+            gpu_dispatch.cancel(execution, timeout=10)
     store.delete(job)
     with _CANCEL_LOCK:
         # a queued or running job is dropped by the worker, which also clears the mark
@@ -794,113 +837,184 @@ def _process_job(job: str) -> None:
         _write_preview(job, d, ct, t0, modality=modality)
         if _finish_non_ct(job, d, ct, t0):
             return
-        if _draft_enabled():
-            _run_draft(job, d, ct, t0)
-        _status(d, step="segmenting")
-        seg = d / "seg"
-        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
-               "--build", "research", "--profile", SEGMENTATION_PROFILE, "--device", DEVICE]
-        if not ENABLE_MOOSE:
-            cmd.append("--no-moose")
-        if FAST:
-            cmd.append("--fast")
-        _run(cmd, job, d)
-        _status(d, step="building 3D")
-        res = d / "result"
-        labels_native = seg / "labels_native.nii.gz"
-        labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
-        mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
-        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
-             job, d, ok_if=res / "manifest.json", env=MESH_ENV)
-        if not (res / "ct.nii.gz").exists():  # normally already published with the preview
-            shutil.copy2(ct, res / "ct.nii.gz")
-        if labels_to_ct["resampled"]:
-            shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
-        shutil.copy2(labels_native, res / "labels.nii.gz")
-        display_labels = None
-        if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
-            display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
-                                                  res / "labels_preview.nii.gz")
-        model_input = seg / "image.nii.gz"
-        if model_input.exists():
-            shutil.copy2(model_input, res / "model_input.nii.gz")
-        m = json.loads((res / "manifest.json").read_text())
-        m.setdefault("volumes", {})
-        m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
-        if (res / "ct_render.nii.gz").exists():
-            m["volumes"]["ct_render"] = "ct_render.nii.gz"
-        if display_labels is not None:
-            m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
-        m["stage"] = "complete"
-        m.setdefault("modality", "CT")
-        if labels_to_ct["resampled"]:
-            m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
-        if model_input.exists():
-            m["volumes"]["model_input"] = "model_input.nii.gz"
-        intake_file = d / "intake.json"
-        if intake_file.exists():
-            m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
-            from emgmirror.ctapp.hu_check import notices
-            extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
-            if extra:  # ANN-61: plain notices the viewer shows next to the images
-                m["warnings"] = [*m.get("warnings", []), *extra]
-        labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
-        provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
-        plan = provenance_doc.get("plan", {})
-        m["processing"] = {
-            "profile": SEGMENTATION_PROFILE,
-            "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
-            "planned_regions": plan.get("planning_regions", {}),
-            "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
-            "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
-            "model_runs": [
-                {key: run[key] for key in ("source", "status", "seconds") if key in run}
-                for run in provenance_doc.get("models", [])
-            ],
-            "warnings": labels_doc.get("qc", {}).get("warnings", []),
-            "geometry": {
-                "viewer_volume": "ct.nii.gz",
-                "viewer_labels": "labels.nii.gz",
-                "viewer_grid": "canonical intake CT grid",
-                "labels_to_ct_grid": labels_to_ct,
-                "mesh_grid_preparation": mesh_grid,
-                "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
-                "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
-                **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
-                    "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
-            },
-        }
-        analysis_file = res / "analysis.json"
-        if not analysis_file.exists():
-            analysis_file.write_text(json.dumps({
-                "version": 1,
-                "status": "not_scheduled",
-                "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
-                "findings": [],
-                "warnings": ["No finding-analysis adapter is configured for this job."],
-            }, indent=2), encoding="utf-8")
-        m["analysis"] = {"file": "analysis.json"}
-        from emgmirror.ctapp.failures import partial_reasons
-
-        reasons = partial_reasons(provenance_doc, labels_doc)
-        m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
-        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
-        _write_json(res / "manifest.json", m)
-        shutil.rmtree(seg, ignore_errors=True)
-        _status(d, state="done", step="done", seconds=round(time.time() - t0))
-        _log(job, f"done in {time.time() - t0:.0f}s")
-    except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
-        if isinstance(e, JobCancelled) or _cancelled(job):
-            _log(job, "stopped: the job was deleted")
+        if GPU_JOB:  # ANN-51: segmentation and meshing run on the GPU job; the viewer polls as before
+            _dispatch_gpu(job, d)
             return
-        from emgmirror.ctapp.failures import classify_exception
+        _segment_and_mesh(job, d, ct, t0)
+    except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
+        _fail(job, d, e)
 
-        failure = classify_exception(e, job)
-        # an X-ray refused before routing still opens on the X-ray failure page, not in the CT viewer frame
-        kind = {"kind": "xray"} if _xray_failure(d, failure.message) else {}
-        _status(d, state="failed", **failure.status(), **kind)
-        _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
-        _discard_failed_xray(job, d)
+
+def _segment_and_mesh(job: str, d: Path, ct: Path, t0: float) -> None:
+    """CT segmentation, meshing and the final manifest; on the web service or in the GPU worker."""
+    if _draft_enabled():
+        _run_draft(job, d, ct, t0)
+    _status(d, step="segmenting")
+    seg = d / "seg"
+    cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
+           "--build", "research", "--profile", SEGMENTATION_PROFILE, "--device", DEVICE]
+    if not ENABLE_MOOSE:
+        cmd.append("--no-moose")
+    if FAST:
+        cmd.append("--fast")
+    _run(cmd, job, d)
+    _status(d, step="building 3D")
+    res = d / "result"
+    labels_native = seg / "labels_native.nii.gz"
+    labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
+    mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
+    _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
+         job, d, ok_if=res / "manifest.json", env=MESH_ENV)
+    if not (res / "ct.nii.gz").exists():  # normally already published with the preview
+        shutil.copy2(ct, res / "ct.nii.gz")
+    if labels_to_ct["resampled"]:
+        shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
+    shutil.copy2(labels_native, res / "labels.nii.gz")
+    display_labels = None
+    if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
+        display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
+                                              res / "labels_preview.nii.gz")
+    model_input = seg / "image.nii.gz"
+    if model_input.exists():
+        shutil.copy2(model_input, res / "model_input.nii.gz")
+    m = json.loads((res / "manifest.json").read_text())
+    m.setdefault("volumes", {})
+    m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
+    if (res / "ct_render.nii.gz").exists():
+        m["volumes"]["ct_render"] = "ct_render.nii.gz"
+    if display_labels is not None:
+        m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
+    m["stage"] = "complete"
+    m.setdefault("modality", "CT")
+    if labels_to_ct["resampled"]:
+        m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
+    if model_input.exists():
+        m["volumes"]["model_input"] = "model_input.nii.gz"
+    intake_file = d / "intake.json"
+    if intake_file.exists():
+        m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
+        from emgmirror.ctapp.hu_check import notices
+        extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
+        if extra:  # ANN-61: plain notices the viewer shows next to the images
+            m["warnings"] = [*m.get("warnings", []), *extra]
+    labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
+    provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
+    plan = provenance_doc.get("plan", {})
+    m["processing"] = {
+        "profile": SEGMENTATION_PROFILE,
+        "detected_regions": labels_doc.get("qc", {}).get("regions", {}),
+        "planned_regions": plan.get("planning_regions", {}),
+        "anatomy_coverage": labels_doc.get("qc", {}).get("anatomy_coverage", []),
+        "planned_models": [plan.get("base"), *plan.get("subtasks", []), *plan.get("moose", [])],
+        "model_runs": [
+            {key: run[key] for key in ("source", "status", "seconds") if key in run}
+            for run in provenance_doc.get("models", [])
+        ],
+        "warnings": labels_doc.get("qc", {}).get("warnings", []),
+        "geometry": {
+            "viewer_volume": "ct.nii.gz",
+            "viewer_labels": "labels.nii.gz",
+            "viewer_grid": "canonical intake CT grid",
+            "labels_to_ct_grid": labels_to_ct,
+            "mesh_grid_preparation": mesh_grid,
+            "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
+            "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
+            **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
+                "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
+        },
+    }
+    analysis_file = res / "analysis.json"
+    if not analysis_file.exists():
+        analysis_file.write_text(json.dumps({
+            "version": 1,
+            "status": "not_scheduled",
+            "runs": [{"task_id": "region_aware_findings", "status": "not_scheduled"}],
+            "findings": [],
+            "warnings": ["No finding-analysis adapter is configured for this job."],
+        }, indent=2), encoding="utf-8")
+    m["analysis"] = {"file": "analysis.json"}
+    from emgmirror.ctapp.failures import partial_reasons
+
+    reasons = partial_reasons(provenance_doc, labels_doc)
+    m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
+    m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
+    _write_json(res / "manifest.json", m)
+    shutil.rmtree(seg, ignore_errors=True)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done in {time.time() - t0:.0f}s")
+
+
+
+def _check_gpu_config(store: LocalDiskStorage) -> None:
+    """A GPU job (and the worker itself) needs the bucket: it is how the scan reaches the worker and back."""
+    if (GPU_JOB or ROLE == "worker") and not isinstance(store, storage.MirroredStorage):
+        raise RuntimeError("CTAPP_GPU_JOB and CTAPP_ROLE=worker need CTAPP_STORAGE=gcs (the job bucket)")
+    if ROLE not in ("web", "worker"):
+        raise RuntimeError("CTAPP_ROLE must be web or worker")
+
+
+def _dispatch_gpu(job: str, d: Path) -> None:
+    """Hand the CT step to the GPU Cloud Run Job: mirror the job to the bucket (raising if that fails, since
+    the worker reads it from there), then start one execution for it."""
+    store = _storage()
+    _check_gpu_config(store)
+    _status(d, step="segmenting", worker="gpu", dispatched_at=time.time())
+    store.sync(job)  # unlike _sync, a failure here fails the job: the worker would find nothing
+    _check_cancel(job)
+    execution = gpu_dispatch.start(GPU_JOB, job)
+    if execution:  # kept in memory, not in status.json, which the worker owns from now on
+        _EXECUTIONS[job] = execution
+    _log(job, "sent to the GPU worker")
+
+
+_REFRESHED: dict[str, float] = {}
+_EXECUTIONS: dict[str, str] = {}  # job -> its GPU execution, for cancel on delete
+
+
+def _refresh_from_worker(job: str, d: Path, every: float = 2.0) -> None:
+    """Web role: pull what the GPU worker has written for a running job (status, previews, result), at most
+    every ``every`` seconds per job. A job the worker never finished is failed after ``GPU_DEADLINE_S``."""
+    store = _storage()
+    if ROLE != "web" or not isinstance(store, storage.MirroredStorage):
+        return
+    f = d / "status.json"
+    try:
+        st = json.loads(f.read_text()) if f.exists() else {}
+    except ValueError:
+        st = {}
+    if st.get("worker") != "gpu" or st.get("state") != "running":
+        return
+    now = time.monotonic()
+    if now - _REFRESHED.get(job, -every) < every:
+        return
+    _REFRESHED[job] = now
+    try:
+        store.refresh(job)
+    except Exception as e:  # noqa: BLE001 - the viewer simply polls again
+        print(f"[ctapp] storage refresh failed: {type(e).__name__}", flush=True)
+        return
+    st = json.loads(f.read_text()) if f.exists() else {}
+    started = st.get("dispatched_at")
+    if st.get("state") == "running" and isinstance(started, (int, float)) and time.time() - started > GPU_DEADLINE_S:
+        from emgmirror.ctapp.failures import timeout
+
+        _status(d, state="failed", **timeout().status())
+        _log(job, "failed: the GPU worker did not finish (timeout)")
+
+
+def _fail(job: str, d: Path, e: BaseException) -> None:
+    """Record a classified failure for the user (or nothing, when the job was deleted meanwhile)."""
+    if isinstance(e, JobCancelled) or _cancelled(job):
+        _log(job, "stopped: the job was deleted")
+        return
+    from emgmirror.ctapp.failures import classify_exception
+
+    failure = classify_exception(e, job)
+    # an X-ray refused before routing still opens on the X-ray failure page, not in the CT viewer frame
+    kind = {"kind": "xray"} if _xray_failure(d, failure.message) else {}
+    _status(d, state="failed", **failure.status(), **kind)
+    _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
+    _discard_failed_xray(job, d)
 
 
 IMAGE_UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".heic", ".heif")
@@ -929,8 +1043,9 @@ def _worker() -> None:
             work.task_done()
 
 
-threading.Thread(target=_worker, daemon=True).start()
-_SWEEPER = start_sweeper()
+if ROLE == "web":  # the GPU worker (gpu_worker.py) imports this module for the pipeline steps only
+    threading.Thread(target=_worker, daemon=True).start()
+    _SWEEPER = start_sweeper()
 
 
 # ------------------------------------------------------------------ access control (ANN-30)
@@ -1172,6 +1287,7 @@ def retry_job(job: str):
 @app.get("/api/jobs/{job}")
 def job_status(job: str):
     d = _job_dir(job)
+    _refresh_from_worker(job, d)
     st = json.loads((d / "status.json").read_text())
     st["steps"] = STEPS
     return st
@@ -1189,8 +1305,12 @@ def delete_job(job: str, request: Request):
 
 @app.get("/results/{job}/{path:path}")
 def result_file(job: str, path: str):
-    root = (_job_dir(job) / "result").resolve()
+    d = _job_dir(job)
+    root = (d / "result").resolve()
     f = (root / path).resolve()
+    if root in f.parents and not f.is_file():  # written by the GPU worker since the last status poll
+        _REFRESHED.pop(job, None)
+        _refresh_from_worker(job, d)
     if root not in f.parents or not f.is_file():
         raise HTTPException(404, "not found")
     return FileResponse(f, headers=dict(_NO_STORE))

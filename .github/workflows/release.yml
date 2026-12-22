@@ -44,6 +44,10 @@ env:
   AR_REPO: ${{ vars.AR_REPO }}
   STAGING_SERVICE: ${{ vars.STAGING_SERVICE }}
   PROD_SERVICE: ${{ vars.PROD_SERVICE }}
+  # ANN-51 GPU worker (Cloud Run Job); empty = no GPU job, scans run on the service itself
+  GPU_REGION: ${{ vars.GPU_REGION }}
+  STAGING_GPU_JOB: ${{ vars.STAGING_GPU_JOB }}
+  PROD_GPU_JOB: ${{ vars.PROD_GPU_JOB }}
   IMAGE_NAME: ctapp
 
 jobs:
@@ -181,6 +185,22 @@ jobs:
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
 
+      - name: Build and push the GPU worker image (tag = commit SHA + -gpu)
+        if: env.STAGING_GPU_JOB != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ${{ runner.temp }}/ctapp-stage
+          file: ${{ runner.temp }}/ctapp-stage/Dockerfile
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.SHA }}-gpu
+          build-args: |
+            APP_SHA=${{ env.SHA }}
+            APP_BUILD_TIME=${{ env.BUILD_TIME }}
+            TORCH_INDEX=https://download.pytorch.org/whl/cu130
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-gpu
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-gpu,mode=max,image-manifest=true,oci-mediatypes=true
+
       - name: Deploy to staging by digest
         id: deploy
         env:
@@ -189,6 +209,10 @@ jobs:
           set -euo pipefail
           gcloud run deploy "$STAGING_SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
             --image "${IMAGE}@${DIGEST}" --update-labels "commit-sha=${SHA}" --quiet
+          if [ -n "$STAGING_GPU_JOB" ]; then
+            gcloud run jobs update "$STAGING_GPU_JOB" --project "$GCP_PROJECT_ID" --region "$GPU_REGION" \
+              --image "${IMAGE}:${SHA}-gpu" --update-labels "commit-sha=${SHA}" --quiet
+          fi
           url=$(gcloud run services describe "$STAGING_SERVICE" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
@@ -286,6 +310,12 @@ jobs:
             --format 'value(metadata.labels.commit-sha)' || true)
           gcloud run deploy "$service" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" \
             --image "$REF" --update-labels "commit-sha=${SHA}" --quiet
+          gpu_job=$([ "$TARGET" = production ] && echo "$PROD_GPU_JOB" || echo "$STAGING_GPU_JOB")
+          if [ -n "$gpu_job" ]; then  # the GPU worker always runs the same commit as the service
+            gcloud run jobs update "$gpu_job" --project "$GCP_PROJECT_ID" --region "$GPU_REGION" \
+              --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${IMAGE_NAME}:${SHA}-gpu" \
+              --update-labels "commit-sha=${SHA}" --quiet
+          fi
           url=$(gcloud run services describe "$service" --project "$GCP_PROJECT_ID" --region "$GCP_REGION" --format 'value(status.url)')
           echo "url=$url" >> "$GITHUB_OUTPUT"
           {
