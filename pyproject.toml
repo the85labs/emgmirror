@@ -23,6 +23,7 @@ dependencies = [
     "trimesh>=4.5",
     "networkx>=3.0",
     "fast-simplification>=0.1.9",
+    "google-auth>=2.30",
 ]
 
 [project.optional-dependencies]

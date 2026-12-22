@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ACTIONS = ("create", "upload", "start", "retry", "view", "download", "confirm", "delete", "sweep-delete",
-           "denied", "consent-kept",
+           "denied", "consent-kept", "sign-in", "sign-out",
            "failed-xray-delete")
 ALLOWED_EXTRA = ("status", "consent_at", "notice_version", "deleted_at", "job_id_hash")
 _LOCK = threading.Lock()

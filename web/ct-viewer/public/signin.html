@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Sign in (research use only)</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color-scheme: light dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+    main { width: min(420px, 92vw); padding: 32px 28px; border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius: 14px; }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    p { line-height: 1.45; margin: 0 0 18px; }
+    .muted { opacity: .75; font-size: .9rem; }
+    button, input { font: inherit; width: 100%; box-sizing: border-box; min-height: 48px; border-radius: 10px; }
+    button { margin: 0 0 10px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: Canvas; color: CanvasText; cursor: pointer; }
+    button:hover { background: color-mix(in srgb, CanvasText 6%, Canvas); }
+    button:focus-visible, input:focus-visible { outline: 3px solid #2f6fdf; outline-offset: 2px; }
+    input { padding: 0 12px; margin: 0 0 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); background: Canvas; color: CanvasText; }
+    hr { border: 0; border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent); margin: 16px 0; }
+    #status { min-height: 1.4em; margin-top: 8px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sign in</h1>
+    <p class="muted">Research use only. Not for diagnosis or treatment planning.</p>
+    <div id="buttons">
+      <button id="google" type="button" hidden>Continue with Google</button>
+      <button id="microsoft" type="button" hidden>Continue with Microsoft</button>
+      <form id="emailForm" hidden>
+        <hr />
+        <label for="email">Or get a sign-in link by e-mail</label>
+        <input id="email" type="email" autocomplete="email" required placeholder="you@hospital.org" />
+        <button type="submit">Send me a sign-in link</button>
+      </form>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+  <script type="module">
+    const V = '13.5.1'
+    const status = document.getElementById('status')
+    const say = (t) => { status.textContent = t }
+    const next = (() => {
+      const n = new URLSearchParams(location.search).get('next') || '/'
+      return n.startsWith('/') && !n.startsWith('//') ? n : '/'
+    })()
+
+    async function finish(user) {
+      say('Signing you in…')
+      const r = await fetch('/api/session', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+        body: JSON.stringify({ id_token: await user.getIdToken(true) }),
+      })
+      if (r.ok) { location.replace(next); return }
+      const d = await r.json().catch(() => ({}))
+      say(d.detail || 'Sign-in failed. Please try again.')
+    }
+
+    try {
+      const cfg = await (await fetch('/api/config', { cache: 'no-store' })).json()
+      const s = cfg.signin || {}
+      if (s.mode !== 'session' || !s.firebase || !s.firebase.apiKey) { say('Sign-in is not set up on this server.'); throw 0 }
+      const { initializeApp } = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`)
+      const A = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`)
+      const auth = A.getAuth(initializeApp(s.firebase))
+      const show = (id) => { document.getElementById(id).hidden = false }
+      const fail = (e) => say(e && e.code === 'auth/popup-closed-by-user' ? '' : 'Sign-in did not finish. Please try again.')
+
+      // returning from an e-mail link
+      if (A.isSignInWithEmailLink(auth, location.href)) {
+        let email = localStorage.getItem('ctappSigninEmail') || prompt('Confirm your e-mail address')
+        if (email) {
+          const res = await A.signInWithEmailLink(auth, email, location.href).catch(fail)
+          localStorage.removeItem('ctappSigninEmail')
+          if (res) await finish(res.user)
+        }
+      }
+      const popup = (provider) => A.signInWithPopup(auth, provider).then((r) => finish(r.user)).catch(fail)
+      if (s.providers.includes('google')) { show('google'); document.getElementById('google').onclick = () => popup(new A.GoogleAuthProvider()) }
+      if (s.providers.includes('microsoft')) { show('microsoft'); document.getElementById('microsoft').onclick = () => popup(new A.OAuthProvider('microsoft.com')) }
+      if (s.providers.includes('email')) {
+        show('emailForm')
+        document.getElementById('emailForm').onsubmit = async (ev) => {
+          ev.preventDefault()
+          const email = document.getElementById('email').value.trim()
+          const url = `${location.origin}/signin.html?next=${encodeURIComponent(next)}`
+          try {
+            await A.sendSignInLinkToEmail(auth, email, { url, handleCodeInApp: true })
+            localStorage.setItem('ctappSigninEmail', email)
+            say(`We sent a sign-in link to ${email}. Open it on this device.`)
+          } catch { say('Could not send the link. Check the address and try again.') }
+        }
+      }
+    } catch (e) { if (e !== 0) say('Sign-in could not load. Check your connection and reload.') }
+  </script>
+</body>
+</html>
