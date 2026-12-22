@@ -5,6 +5,7 @@ import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'meshoptimizer/decoder'
+import { fetchBuffer } from '../lib/fetchCache'
 import type { Structure } from '../lib/manifest'
 import type { VolumeResult } from '../lib/volume'
 import { ModelEngine, type ClipRegion } from './engine'
@@ -113,7 +114,8 @@ MeshoptDecoder.useWorkers?.(Math.max(1, Math.min(4, (navigator.hardwareConcurren
 function loadGlb(url: string): Promise<THREE.Group> {
   const loader = new GLTFLoader()
   loader.setMeshoptDecoder(MeshoptDecoder)
-  return loader.loadAsync(url).then((g) => g.scene)
+  // DW-2: the download usually started when the manifest arrived (App prefetches it); this reads the same bytes
+  return fetchBuffer(url).then((buf) => loader.parseAsync(buf, new URL('.', new URL(url, location.href)).href)).then((g) => g.scene)
 }
 
 const PRESET_DIR: Record<ViewPreset, { dir: THREE.Vector3; up: THREE.Vector3 }> = {

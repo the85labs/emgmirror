@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { zipSync } from 'fflate'
 import { rememberUploadName } from '../lib/jobs'
 import { emit } from '../lib/events'
+import { prefetchWhenIdle } from '../lib/prefetch'
+import { registerSW } from '../lib/offline'
 import ConsentGate, { type ConsentRecord } from './ConsentGate'
 import RedactStep from './RedactStep'
 import { xrayUploadRefusal } from '../xray/uploadChecks'
@@ -181,6 +183,13 @@ export default function UploadHome({ library = false }: { library?: boolean } = 
   const [consent, setConsent] = useState<ConsentRecord | null>(null)
   const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
+
+  // DW-2: once the home screen is up, warm the browser cache with the most recent cases (low priority), and
+  // register the service worker so the viewer shell is available offline
+  useEffect(() => {
+    void registerSW()
+    prefetchWhenIdle()
+  }, [])
   const folderRef = useRef<HTMLInputElement>(null)
   const xrayRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)

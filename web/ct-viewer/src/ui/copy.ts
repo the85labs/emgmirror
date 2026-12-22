@@ -214,6 +214,15 @@ export const COPY = {
   savingOffline: (d: number, t: number) => `Saving… ${d} of ${t}`,
   savedOffline: 'Saved for offline use',
   saveFailed: (msg: string) => `Could not save for offline use: ${msg}`,
+  // DW-2 "Pin for OR": keep an upload on this device so it opens without a network
+  pinButton: 'Keep offline',
+  unpinButton: 'Remove offline copy',
+  pinTitle: 'Keep this scan on this device so it opens without a network (for example in the operating room)',
+  pinning: (d: number, t: number) => `Saving for offline… ${d} of ${t}`,
+  pinned: 'This scan is kept on this device and opens without a network.',
+  unpinned: 'The offline copy of this scan was removed from this device.',
+  pinFailedPrefix: 'Could not keep offline',
+  pinFailed: (msg: string) => `Could not keep offline: ${msg}`,
   // review
   review: 'Review',
   reviewTitle: 'Review and approval',
