@@ -6,7 +6,7 @@ import {slices,PRESETS} from './slices.js'
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js'
-const $=i=>document.getElementById(i), body=document.body, host=$('p3'), calm=matchMedia('(prefers-reduced-motion:reduce)'), small=matchMedia('(max-width:760px)')
+const $=i=>document.getElementById(i), body=document.body, host=$('p3'), calm=matchMedia('(prefers-reduced-motion:reduce)'), isPhone=()=>document.documentElement.classList.contains('phone')
 const el=(t,o,...k)=>{ const e=Object.assign(document.createElement(t),o); e.append(...k); return e }
 const hand='carpal|phalange_hand|hamate|capitate|lunate|pisiform|scaphoid|trapezi|trapezoid|triquetrum', foot='metatarsal|phalange_foot|calcaneus|cuboid|cuneiform|navicular|talus'
 // which bones each part shows, and which of them the camera frames
@@ -15,6 +15,8 @@ const PLAIN={femur:'Thigh bone',tibia:'Shin bone',fibula:'Calf bone',patella:'Kn
 const FACES={A:['Front',0,0,1],P:['Back',0,0,-1],R:['Right side',-1,0,0],L:['Left side',1,0,0]}
 let mode='bones',scan=null,part='Whole body',side='Right',tool='move',picked=null
 const bones=new Map(), facts={}, secs=t=>(t/1000).toFixed(1)+' s'
+
+let detail=null,isDetailed=false; const detailed=new Promise(k=>detail=k)
 
 // ---- the 3D view
 const gl=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'}), cv=gl.domElement
@@ -53,23 +55,23 @@ function render(now){
 const v=new T.Vector3()
 function to3(p){ v.set(p[0],p[1],p[2]).project(cam); const x=(v.x+1)/2*host.clientWidth,y=(1-v.y)/2*host.clientHeight; const f=p[3]*(cam.position.x-p[0])+p[4]*(cam.position.y-p[1])+p[5]*(cam.position.z-p[2])>0; return [x,y,f] }
 function overlay(){ P3.paint(); const s=v.set(1,0,0).applyQuaternion(cam.quaternion).x; $('er').textContent=s>.5?'L':s<-.5?'R':''; $('el').textContent=s>.5?'R':s<-.5?'L':''
-  if(tagAt){ const q=to3(tagAt),w=$('tag').offsetWidth; $('tag').style.transform=`translate(${Math.min(q[0],host.clientWidth-w-8)}px,${q[1]-12}px)` } }
+  if(tagAt){ const q=to3(tagAt),w=$('tag').offsetWidth; $('tag').style.transform=`translate(${Math.min(q[0],host.clientWidth-w-(isPhone()?64:74)*Z)}px,${q[1]-12}px)` } }
 function size(){ const w=host.clientWidth,h=host.clientHeight; if(!w||!h)return; gl.setSize(w,h,false); cam.aspect=w/h; cam.updateProjectionMatrix(); draw() }
 let ready=false; new ResizeObserver(()=>{ size(); if(ready&&!go&&mode!=='pics')fly(null,0) }).observe(host)
 ctl.addEventListener('change',draw); ctl.addEventListener('start',()=>{ go=null; moved=true })
 let moved=false
 const twin=id=>/_(left|right)$/.test(id), here=id=>part==='Whole body'||part==='Spine'||!twin(id)||id.endsWith(side.toLowerCase())
-function states(){ const re=new RegExp(PARTS[part][0]); for(const [id,b] of bones){ const on=mode==='scan'||re.test(id)&&here(id); b.ghost=picked?(id===picked?0:1):on?0:1; b.glow=id===picked?1:0; b.on=on } draw() }
+function states(){ if(!isDetailed&&mode==='bones'){ for(const b of bones.values()){ b.ghost=1;b.glow=0;b.on=true;b.mat.userData.ghost.value=1 } return draw() } const re=new RegExp(PARTS[part][0]); for(const [id,b] of bones){ const on=mode==='scan'||re.test(id)&&here(id); b.ghost=picked?(id===picked?0:1):on?0:1; b.glow=id===picked?1:0; b.on=on } draw() }
 // the elbow: the top 6 cm of the ulna and the same length of upper arm above it
 function elbow(b){ if(b.elbow)return b.elbow; const p=b.first.geometry.attributes.position,q=new T.Vector3(),top=b.box.max.y; b.elbow=new T.Box3(); for(let i=0;i<p.count;i++){ q.fromBufferAttribute(p,i).applyMatrix4(b.first.matrixWorld); if(q.y>top-.06)b.elbow.expandByPoint(q) } b.elbow.max.y=top+.05; b.elbow.expandByVector(new T.Vector3(.015,0,0)); return b.elbow }
 // close-ups wait for the detailed bones, so nobody watches a rough one change shape
-let detail=null,detailed=new Promise(k=>detail=k),isDetailed=false,turn=0
+let turn=0
 function fly(dir,ms=850){ const n=++turn; if(!isDetailed&&ms&&mode==='bones'&&(picked||part!=='Whole body')){ hint('Loading the detailed bones'); detailed.then(()=>{ if($('hint').textContent==='Loading the detailed bones')hint(''); if(n===turn)glide(dir,ms) }) } else glide(dir,ms) }
 function glide(dir,ms){
   const [,fr,pad]=PARTS[part],re=new RegExp(fr),box=new T.Box3(); if(picked)box.copy(bones.get(picked).box); else for(const [id,b] of bones)if(mode==='scan'||re.test(id)&&here(id))box.union(part==='Elbow'?elbow(b):b.box)
   if(box.isEmpty())return
   const c=box.getCenter(new T.Vector3()),s=box.getSize(new T.Vector3()).multiplyScalar(picked?1.7:mode==='scan'?1.3:pad), off=cam.position.clone().sub(ctl.target), d=dir?new T.Vector3(...dir):off.lengthSq()?off.clone().normalize():new T.Vector3(0,0,1)
-  const wide=Math.abs(d.x)*s.z+Math.abs(d.z)*s.x+Math.abs(d.y)*s.x, tall=s.y*(1-Math.abs(d.y))+s.z*Math.abs(d.y), t=Math.tan(cam.fov*Math.PI/360), H=host.clientHeight, phone=small.matches&&mode==='bones', room=Math.max(.45,1-(mode==='bones'?(phone?(body.classList.contains('fresh')?330:250):190):110)/Math.max(300,H))
+  const wide=Math.abs(d.x)*s.z+Math.abs(d.z)*s.x+Math.abs(d.y)*s.x, tall=s.y*(1-Math.abs(d.y))+s.z*Math.abs(d.y), t=Math.tan(cam.fov*Math.PI/360), H=host.clientHeight, phone=isPhone()&&mode==='bones', room=Math.max(.45,1-(mode==='bones'?(phone?(body.classList.contains('fresh')?330:250)*Z:190):110)/Math.max(300,H))
   const r=Math.max(tall/2/t/room,wide/2/t/cam.aspect/.86,.06)+Math.max(s.x,s.z)/2; if(phone)c.y-=r*t*(body.classList.contains('fresh')?.2:.1)
   cam.near=r/60;cam.far=r*8+4;cam.updateProjectionMatrix()
   if(!ms||calm.matches||!off.lengthSq()){ go=null; ctl.target.copy(c); cam.position.copy(d).multiplyScalar(r).add(c); cam.lookAt(c); ctl.update(); draw(); return }
@@ -94,7 +96,7 @@ const PP=marks.pane('pic',$('pic'),{tools:['line','angle','note','draw'],key:()=
 const ct=slices(Object.fromEntries(['ax','cor','sag'].map(n=>[n,$(n).firstElementChild])),{mode:()=>tool,onMove:ctState,big})
 for(const [n,w] of Object.entries(ct.views)){ const p=marks.pane(n,$(n),{tools:['line','angle','note','draw'],key:()=>w.key(),on:k=>mode==='scan'&&k===w.key(),to:w.to,from:w.from,len:(a,b)=>mm(Math.hypot(...ct.mm(a,b))),ang:(a,b,c,d)=>deg(ct.mm(a,b),ct.mm(c,d))}); w.painted=()=>p.paint() }
 // a tap on a bone
-let down=null; host.addEventListener('pointerdown',e=>{ down=e.target===cv&&e.button===0?{x:e.clientX,y:e.clientY,n:down?.on?2:1,on:true,tool}:null }); addEventListener('pointerup',e=>{ const d=down; down=null; if(!d||d.n>1||Math.hypot(e.clientX-d.x,e.clientY-d.y)>7||d.tool!=='move')return
+let down=null; host.addEventListener('pointerdown',e=>{ down=e.target===cv&&e.button===0?{x:e.clientX,y:e.clientY,n:down?.on?2:1,on:true,tool}:null }); addEventListener('pointerup',e=>{ const d=down; down=null; if(!d||d.n>1||(mode==='bones'&&!isDetailed)||Math.hypot(e.clientX-d.x,e.clientY-d.y)>7*Z||d.tool!=='move')return
   const b=host.getBoundingClientRect(),h=hit(e.clientX-b.left,e.clientY-b.top,!picked&&part!=='Whole body')
   if(mode==='scan'){ if(h)ct.go(toVoxel(h.point)); return }
   if(!h&&!picked)return; fresh(false); const id=h?.object.userData.id; if(!h||id===picked){ pick(null); fly(); return } pick(id,[...h.point.toArray(),...h.face.normal.clone().transformDirection(h.object.matrixWorld).toArray()]); fly() })
@@ -150,7 +152,7 @@ async function openScan(list){
     pv.close(); picked=null; tagAt=null; $('tag').hidden=true
     if(!sample){ sample=new Map(bones); for(const b of bones.values()){ b.first.visible=false; if(b.full)b.full.visible=false } bones.clear() }
     scan=s; showSurface(m); setMode('scan'); big('p3'); ct.open(s.flat); makePlanes(); planes.visible=true; strip(); ctState(); $('title').textContent='CT scan'
-    size(); fly([-.42,.22,.88],0); reveal()
+    ctl.enabled=true; $('wait').hidden=true; size(); fly([-.42,.22,.88],0); reveal()
     facts.scan={...s.info,seconds_to_3d:+((performance.now()-t0)/1000).toFixed(1)}; say(`${s.info.slices} images opened in ${secs(performance.now()-t0)}. Tap a bone to see it in the slices.`,7000)
   }catch(e){ console.error(e.code||e.name||'error'); facts.error=e.code||String(e.name); say(e.code?e.message:'This scan could not be opened on this device. Open More, copy the test report and send it to us.',12000) }
   done() }
@@ -160,7 +162,7 @@ function showPics(l,ms){ if(scan)closeCT(); pick(null); pv.open(l); setMode('pic
 function picState(){ if(mode!=='pics')return; const s=pv.state; if(!s.p)return; marks.off(); $('title').textContent=s.p.kind; const n=[]; if(s.n>1)n.push(`${s.at+1} of ${s.n}`); if(s.flip)n.push('Mirrored'); n.push(s.p.mm?s.p.film?'Lengths are at the plate':`W ${Math.round(s.win)} L ${Math.round(s.c)}`:'No scale, lengths in pixels'); $('sub').textContent=n.join('. ')
   if(slider){ slider.r.value=s.at+1; slider.n.textContent=slider.name(s.at+1) } $('c-inv')?.setAttribute('aria-pressed',s.inv); $('c-flip')?.setAttribute('aria-pressed',s.flip) }
 function closeCT(){ dropSurface(); planes.visible=false; scan=null; ct.close(); bones.clear(); for(const [k,x] of sample)bones.set(k,x); sample=null }
-function closeAll(){ if(scan)closeCT(); pv.close(); setMode('bones'); part='Whole body'; strip(); fresh(true); pick(null); size(); fly([0,0,1],0); reveal() }
+function closeAll(){ if(scan)closeCT(); pv.close(); setMode('bones'); part='Whole body'; strip(); fresh(true); if(isDetailed)ctl.enabled=true; pick(null); size(); fly([0,0,1],0); reveal() }
 $('close').onclick=closeAll; for(const i of ['open','open2'])$(i).onclick=()=>$('f-zip').click(); $('b-dir').onclick=()=>{ $('menu').close(); $('f-dir').click() }
 for(const i of ['f-zip','f-dir'])$(i).onchange=e=>openScan([...e.target.files])
 let over=0; addEventListener('dragover',e=>e.preventDefault()); addEventListener('dragenter',()=>{over++;body.classList.add('drag')}); addEventListener('dragleave',()=>{if(--over<=0){over=0;body.classList.remove('drag')}}); addEventListener('drop',e=>{e.preventDefault();over=0;body.classList.remove('drag');openScan([...e.dataTransfer.files])})
@@ -172,12 +174,15 @@ $('report').onclick=async()=>{ const t=JSON.stringify({page:'Medicity 24 Dec, se
 
 setMode('bones')
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-const load=async u=>{ const t=atob((await import(u)).default),b=new Uint8Array(t.length); for(let i=0;i<b.length;i++)b[i]=t.charCodeAt(i); return loader.parseAsync(b.buffer,'') }
+const old=async u=>{ const t=atob((await import(u)).default),b=new Uint8Array(t.length); for(let i=0;i<b.length;i++)b[i]=t.charCodeAt(i); return loader.parseAsync(b.buffer,'') }
+const SIZE=5019756; let got=0
+const load=async u=>{ const r=await fetch(u); if(!r.ok)throw Error(u); const l=[],d=r.body.getReader(); for(;;){ const {done,value}=await d.read(); if(done)break; l.push(value); got+=value.length; if(mode==='bones')$('wait').textContent=`Loading the detailed bones, ${Math.min(99,Math.round(got/SIZE*100))}%` } return loader.parseAsync(await new Blob(l).arrayBuffer(),'') }
 const store=()=>sample||bones, idOf=o=>{ for(let n=o;n;n=n.parent)if(/^[a-z]+(_|$)/.test(n.name)&&(!store().size||store().has(n.name)))return n.name }
 const meshes=g=>{ g.scene.updateMatrixWorld(true); const l=[]; g.scene.traverse(o=>o.isMesh&&l.push([idOf(o),o])); return l }
 const put=(id,o,mat)=>{ const m=new T.Mesh(o.geometry,mat); m.matrixAutoUpdate=false; m.matrix.copy(o.matrixWorld); m.userData.id=id; if(!o.geometry.attributes.normal)o.geometry.computeVertexNormals(); scene.add(m); m.updateMatrixWorld(true); return m }
 try{
-  for(const [id,o] of meshes(await load('./first.js'))){ const mat=bone(id),m=put(id,o,mat); bones.set(id,{first:m,full:null,mat,on:true,ghost:0,glow:0,box:new T.Box3().setFromObject(m)}) }
-  size(); states(); fly([0,0,1],0); ready=true; $('wait').hidden=true; reveal(); requestAnimationFrame(()=>requestAnimationFrame(()=>$('s1').textContent=secs(performance.now()))); $('s2').textContent='Loading'
-  setTimeout(async()=>{ try{ for(const [id,o] of meshes(await load('./full.js'))){ const b=store().get(id); if(!b)continue; const m=put(id,o,b.mat); m.visible=false; b.full=m } isDetailed=true; detail(); $('s2').textContent=secs(performance.now()); $('test').disabled=false; draw() }catch(e){ console.error(e); $('s2').textContent='Not loaded'; isDetailed=true; detail() } },60)
+  for(const [id,o] of meshes(await old('./first.js'))){ const mat=bone(id),m=put(id,o,mat); bones.set(id,{first:m,full:null,mat,on:true,ghost:0,glow:0,box:new T.Box3().setFromObject(m)}) }
+  size(); states(); fly([0,0,1],0); ready=true; ctl.enabled=false; reveal(); requestAnimationFrame(()=>requestAnimationFrame(()=>$('s1').textContent=secs(performance.now()))); $('s2').textContent='Loading'
+  const show=()=>{ isDetailed=true; $('wait').hidden=true; ctl.enabled=true; states(); if(mode==='bones')reveal(); detail() }
+  setTimeout(async()=>{ try{ const [f,k]=await Promise.all([load('./full.glb'),load('./skull.glb')]); for(const [id,o] of [...meshes(f).filter(x=>!/^skull/.test(x[0])),...meshes(k)]){ const b=store().get(id); if(!b)continue; const m=put(id,o,b.mat); m.visible=false; b.full=m } $('s2').textContent=secs(performance.now()); $('test').disabled=false }catch(e){ console.error(e); $('s2').textContent='Not loaded'; say('The detailed bones did not load. Reload the page on a better connection.',12000) } show() },60)
 }catch(e){ $('wait').textContent='The 3D bones did not load. Reload the page to try again.'; console.error(e) }
