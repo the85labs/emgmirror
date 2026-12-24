@@ -2,6 +2,7 @@
 // TIFF, BMP, WebP or PDF. Nothing is sent or stored, and names, IDs and file names are never read out or shown.
 import {unzipSync,inflateSync} from './lib/fflate.js'
 import {ScanError,PARSE,frame,values} from './codec.js'
+import {hands} from './marks.js'
 const pause=()=>new Promise(r=>setTimeout(r)), MAX=300
 const KIND={CR:'X-ray',DX:'X-ray',RG:'X-ray',XA:'X-ray film',RF:'X-ray film',MG:'Mammogram',PX:'Dental X-ray',IO:'Dental X-ray',CT:'CT image',MR:'MRI image',US:'Ultrasound',NM:'Nuclear scan',PT:'PET image',OT:'Picture',SC:'Picture'}
 const is=(b,...x)=>x.every((v,i)=>v===null||b[i]===v), txt=(b,a,z)=>String.fromCharCode(...b.subarray(a,z))
@@ -68,47 +69,33 @@ export async function readImages(files,say){
 }
 
 // ---- looking at them
-export function viewer(cv,on){
+export function viewer(cv,on,mode){
   const x=cv.getContext('2d'), off=document.createElement('canvas'), ox=off.getContext('2d',{willReadFrequently:true})
-  let list=[],at=0,c=0,win=1,inv=false,rot=0,flip=false,z=1,px=0,py=0,tool='move',shapes=[],cur=null,img=null,q=false
-  const P=()=>list[at], base=()=>{ const p=P(),t=rot%2?[p.h,p.w]:[p.w,p.h]; return Math.min(cv.width/t[0],cv.height/t[1])*.96 }
-  const M=()=>{ const p=P(),k=base()*z; return new DOMMatrix().translate(cv.width/2+px*cv.width,cv.height/2+py*cv.height).rotate(rot*90).scale(flip?-k:k,k).translate(-p.w/2,-p.h/2) }
-  function tone(){ const p=P(); if(!img||img.width!==p.w||img.height!==p.h){ off.width=p.w;off.height=p.h; img=ox.createImageData(p.w,p.h) }
+  let list=[],at=0,c=0,win=1,inv=false,rot=0,flip=false,z=1,px=0,py=0,img=null,q=false,tq=false
+  const P=()=>list[at], W=()=>cv.clientWidth||1, H=()=>cv.clientHeight||1, base=()=>{ const p=P(),t=rot%2?[p.h,p.w]:[p.w,p.h]; return Math.min(W()/t[0],H()/t[1])*.96 }
+  const M=()=>{ const p=P(),k=base()*z; return new DOMMatrix().translate(W()/2+px,H()/2+py).rotate(rot*90).scale(flip?-k:k,k).translate(-p.w/2,-p.h/2) }
+  function tone(){ const p=P(); if(!p)return; if(!img||img.width!==p.w||img.height!==p.h){ off.width=p.w;off.height=p.h; img=ox.createImageData(p.w,p.h) }
     const o=img.data,lo=c-win/2,k=255/win, no=inv!==!!p.inv
     if(p.grey){ const u=new Uint32Array(o.buffer),g=p.grey,L=new Uint32Array(256); for(let i=0;i<256;i++){const v=no?255-i:i;L[i]=0xff000000|v<<16|v<<8|v} for(let i=0;i<g.length;i++){ const v=(g[i]-lo)*k; u[i]=L[v<0?0:v>255?255:v|0] } }
     else{ const L=new Uint8ClampedArray(256); for(let i=0;i<256;i++){ const v=(i-lo)*k; L[i]=no?255-v:v } const s=p.rgba; for(let i=0;i<s.length;i+=4){o[i]=L[s[i]];o[i+1]=L[s[i+1]];o[i+2]=L[s[i+2]];o[i+3]=255} }
     ox.putImageData(img,0,0); draw() }
-  let tq=false; const retone=()=>{ if(!tq){tq=true;requestAnimationFrame(()=>{tq=false;tone()})} }
+  const retone=()=>{ if(!tq){tq=true;requestAnimationFrame(()=>{tq=false;tone();on()})} }
   function draw(){ if(!q){q=true;requestAnimationFrame(paint)} }
-  const dist=(a,b)=>{ const p=P(),m=p.mm||[1,1]; return Math.hypot((a.x-b.x)*m[1],(a.y-b.y)*m[0]) }
-  const angle=s=>{ const p=P(),m=p.mm||[1,1],v=(a,b)=>[(b.x-a.x)*m[1],(b.y-a.y)*m[0]],[a,b,d,e]=s.pts,u=v(a,b),w=v(d,e); let g=Math.acos(Math.max(-1,Math.min(1,(u[0]*w[0]+u[1]*w[1])/Math.hypot(...u)/Math.hypot(...w))))*180/Math.PI; return Math.min(g,180-g) }
-  const label=s=>s.t==='line'?(P().mm?`${dist(...s.pts).toFixed(1)} mm`:`${Math.round(dist(...s.pts))} pixels`):s.pts.length===4?`${angle(s).toFixed(1)}°`:''
-  function paint(){ q=false; x.setTransform(1,0,0,1,0,0); x.fillStyle='#000'; x.fillRect(0,0,cv.width,cv.height); if(!P())return
-    const m=M(); x.imageSmoothingEnabled=base()*z<3; x.setTransform(m); x.drawImage(off,0,0); x.setTransform(1,0,0,1,0,0)
-    const r=devicePixelRatio||1; x.lineWidth=2.5*r; x.font=`650 ${15*r}px "Hanken Grotesk",system-ui,sans-serif`; x.textBaseline='middle'; x.lineCap='round'
-    for(const s of [...shapes.filter(s=>s.at===at),...(cur?[cur]:[])]){ const l=s.pts.map(p=>m.transformPoint(p)); x.strokeStyle=x.fillStyle='#ff8a5c'
-      for(let i=0;i+1<l.length;i+=2){ x.beginPath();x.moveTo(l[i].x,l[i].y);x.lineTo(l[i+1].x,l[i+1].y);x.stroke() } for(const p of l){x.beginPath();x.arc(p.x,p.y,4*r,0,7);x.fill()}
-      const t=label(s); if(t){ const w=x.measureText(t).width+14*r, e=l.at(-1), X=Math.min(cv.width-w-4,Math.max(4,e.x+10*r)), Y=Math.min(cv.height-16*r,Math.max(16*r,e.y-18*r)); x.fillStyle='#1d0a03e0'; x.beginPath(); x.roundRect(X,Y-13*r,w,26*r,8*r); x.fill(); x.fillStyle='#fff'; x.fillText(t,X+7*r,Y) } } }
+  function paint(){ q=false; const r=Math.min(2,devicePixelRatio||1),w=Math.round(W()*r),h=Math.round(H()*r); if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+    x.setTransform(1,0,0,1,0,0); x.fillStyle='#000'; x.fillRect(0,0,w,h); if(!P())return
+    x.imageSmoothingEnabled=base()*z<3; x.imageSmoothingQuality='high'; x.setTransform(new DOMMatrix().scale(r).multiply(M())); x.drawImage(off,0,0); me.painted() }
   function reset(){ const p=P(); [c,win]=p.grey?[p.c,p.win]:[127.5,255]; inv=false; tone(); on() }
-  function go(i,keep){ const o=P(); at=Math.max(0,Math.min(list.length-1,i)); const p=P(); cur=null; if(keep&&o&&!!o.grey===!!p.grey&&o.kind===p.kind)tone(); else reset(); on() }
-  // fingers and mouse
-  const pt=new Map(); let start=null
-  const xy=e=>{ const b=cv.getBoundingClientRect(); return {x:(e.clientX-b.left)*cv.width/b.width,y:(e.clientY-b.top)*cv.height/b.height} }, inside=p=>{ const o=M().inverse().transformPoint(p),i=P(); return {x:Math.max(0,Math.min(i.w,o.x)),y:Math.max(0,Math.min(i.h,o.y))} }
-  const zoom=(k,p)=>{ const a=M().inverse().transformPoint(p); z=Math.max(.6,Math.min(24,z*k)); const b=M().transformPoint(a); px+=(p.x-b.x)/cv.width; py+=(p.y-b.y)/cv.height; draw() }
-  cv.addEventListener('pointerdown',e=>{ if(!P())return; cv.setPointerCapture(e.pointerId); pt.set(e.pointerId,xy(e)); if(pt.size>1){ if(cur&&cur.fresh)cur=null; start=null; draw(); return }
-    if(tool==='move')return; const a=inside(xy(e)); if(tool==='line')cur={t:'line',at,pts:[a,a],fresh:true}; else if(cur?.t==='angle')cur.pts.push(a,a); else cur={t:'angle',at,pts:[a,a],fresh:true}; start=xy(e); draw() })
-  cv.addEventListener('pointermove',e=>{ if(!pt.has(e.pointerId))return; const o=pt.get(e.pointerId),n=xy(e)
-    if(pt.size===2){ const k=[...pt.keys()].find(i=>i!==e.pointerId),b=pt.get(k); const d0=Math.hypot(o.x-b.x,o.y-b.y),d1=Math.hypot(n.x-b.x,n.y-b.y); px+=(n.x-o.x)/2/cv.width; py+=(n.y-o.y)/2/cv.height; if(d0>5)zoom(d1/d0,{x:(n.x+b.x)/2,y:(n.y+b.y)/2}) }
-    else if(tool==='move'){ px+=(n.x-o.x)/cv.width; py+=(n.y-o.y)/cv.height; draw() } else if(cur&&start){ cur.pts[cur.pts.length-1]=inside(n); draw() }
-    pt.set(e.pointerId,n) })
-  const up=e=>{ if(!pt.delete(e.pointerId)||!cur||!start)return; start=null; cur.fresh=false; const [a,b]=cur.pts.slice(-2); if(Math.hypot(a.x-b.x,a.y-b.y)*base()*z<8){ cur.pts.splice(-2); if(!cur.pts.length)cur=null } else if(cur.t==='line'||cur.pts.length===4){ shapes.push(cur); cur=null } draw(); on() }
-  cv.addEventListener('pointerup',up); cv.addEventListener('pointercancel',up); cv.addEventListener('dblclick',()=>{z=1;px=py=0;draw()})
-  cv.addEventListener('wheel',e=>{ e.preventDefault(); zoom(Math.exp(-e.deltaY*.0015),xy(e)) },{passive:false})
-  new ResizeObserver(()=>{ const r=Math.min(2,devicePixelRatio||1); cv.width=Math.max(1,cv.clientWidth*r); cv.height=Math.max(1,cv.clientHeight*r); draw() }).observe(cv)
-  return { open(l){ list=l;at=0;shapes=[];cur=null;rot=0;flip=false;z=1;px=py=0;img=null; reset() }, close(){ list=[];shapes=[];cur=null;img=null;off.width=off.height=1;draw() }, go, reset,
-    // brightness and contrast, -100 to 100, around the picture's own setting
-    tone(b,k){ const p=P(),[c0,w0]=p.grey?[p.c,p.win]:[127.5,255]; win=w0*Math.pow(2,-k/40); c=c0-b/100*w0; retone() },
-    invert(){ inv=!inv; tone(); return inv }, turn(){ rot=(rot+1)%4; draw() }, mirror(){ flip=!flip; draw(); return flip }, whole(){ z=1;px=py=0; draw() }, zoom:k=>zoom(k,{x:cv.width/2,y:cv.height/2}),
-    tool(t){ tool=t; cur=null; draw() }, undo(){ if(cur)cur=null; else{ const i=shapes.findLastIndex(s=>s.at===at); if(i>=0)shapes.splice(i,1) } draw(); on() },
-    get state(){ return {n:list.length,at,p:P(),shapes:shapes.filter(s=>s.at===at),half:!!cur&&cur.t==='angle',label} } }
+  function go(i){ const o=P(); at=Math.max(0,Math.min(list.length-1,i)); const p=P(); if(o===p)return; if(o&&!!o.grey===!!p.grey&&o.kind===p.kind)tone(); else reset(); on() }
+  const zoom=(m,X,Y,dx=0,dy=0)=>{ const n=Math.max(.6,Math.min(24,z*m)),r=n/z,cx=X-W()/2,cy=Y-H()/2; px=cx-(cx-px)*r+dx; py=cy-(cy-py)*r+dy; z=n; draw() }
+  const shift=(dx,dy)=>{ win=Math.max(1,win*Math.exp(dx*.005)); c+=dy*win/400*(inv!==!!P().inv?-1:1); retone() }
+  hands(cv,{drag(dx,dy,X,Y,b){ if(!P())return; if(b===2||mode()==='tone')shift(dx,dy); else zoom(1,X,Y,dx,dy) },wheel(n,d,X,Y){ if(!P())return; if(list.length>1){ if(n)go(at+n) } else zoom(Math.exp(-d*.0015),X,Y) },pinch:(m,X,Y,dx,dy)=>P()&&zoom(m,X,Y,dx,dy)})
+  cv.addEventListener('dblclick',()=>{z=1;px=py=0;draw()}); new ResizeObserver(draw).observe(cv)
+  const me={ painted(){}, open(l){ list=l;at=0;rot=0;flip=false;z=1;px=py=0;img=null; reset() }, close(){ list=[];img=null;off.width=off.height=1;draw() }, go, shift,
+    reset(){ rot=0;flip=false;z=1;px=py=0; reset() }, preset(a,b){ c=a;win=b;tone();on() },
+    invert(){ inv=!inv; tone(); on() }, turn(){ rot=(rot+1)%4;px=py=0; draw();on() }, mirror(){ flip=!flip; draw();on() }, whole(){ z=1;px=py=0; draw() },
+    to(p){ const s=M().transformPoint({x:p[0],y:p[1]}); return [s.x,s.y,true] },
+    from(X,Y,strict){ const o=M().inverse().transformPoint({x:X,y:Y}),i=P(); if(strict&&(o.x<0||o.y<0||o.x>i.w||o.y>i.h))return null; return [Math.max(0,Math.min(i.w,o.x)),Math.max(0,Math.min(i.h,o.y))] },
+    vec(a,b){ const m=P().mm||[1,1]; return [(b[0]-a[0])*m[1],(b[1]-a[1])*m[0]] },
+    get state(){ return {n:list.length,at,p:P(),inv,flip,rot,c,win} } }
+  return me
 }

@@ -56,16 +56,21 @@ export async function readScan(files,say){
   const f=Math.max(1,Math.ceil(Math.max(h.rows,h.cols)/300)), vx=h.sp[1]*f, vy=h.sp[0]*f
   const fz=Math.max(1,Math.round(Math.max(vx,.7)/dz),Math.ceil(n/420)), nx=h.cols/f|0, ny=h.rows/f|0, nz=n/fz|0
   const vol=new Int16Array(nx*ny*nz)
+  // the flat views keep every pixel when the device has room for it; phones use the smaller copy
+  let full=null; if((f>1||fz>1)&&h.rows*h.cols*n*2<=36e7&&!matchMedia('(pointer:coarse)').matches){ try{ full=new Int16Array(h.rows*h.cols*n) }catch{} }
   for(let k=0;k<nz;k++){
     if(k%8===0){ say(`Preparing the bones, ${Math.round(100*k/nz)}%`); await pause() }
     const acc=new Float32Array(nx*ny)
     for(let q=0;q<fz;q++){ const s=u[k*fz+q], p=await pixels(await s.src.all(),s)
+      if(full){ const o=(k*fz+q)*h.rows*h.cols; for(let i=0;i<p.length;i++)full[o+i]=Math.max(-32768,Math.min(32767,p[i])) }
       for(let y=0;y<ny*f;y++){ const r=(y/f|0)*nx, a=y*h.cols; for(let x=0;x<nx*f;x++) acc[r+(x/f|0)]+=p[a+x] } }
     const w=1/(f*f*fz), o=k*nx*ny; for(let i=0;i<acc.length;i++) vol[o+i]=Math.max(-1024,Math.min(3071,acc[i]*w))
   }
   // voxel index -> patient millimetres (+x patient left, +y back, +z head); a tilted scanner is handled by the real slice step
   const X=h.ori.slice(0,3).map(a=>a*vx), Y=h.ori.slice(3).map(a=>a*vy), Z=u.at(-1).pos.map((p,i)=>(p-h.pos[i])/(n-1)*fz)
-  return {vol,nx,ny,nz,X,Y,Z,info:{slices:n,series:sets.size,slice_mm:+dz.toFixed(2),pixel_mm:+h.sp[0].toFixed(3),model_mm:[vx,vy,dz*fz].map(a=>+a.toFixed(2)),matrix:`${h.cols}x${h.rows}`,compressed:!/^raw/.test(NAMES[h.ts])}}
+  const small={vol,nx,ny,nz,X,Y,Z}, nf=nz*fz
+  const flat=full?{vol:full,nx:h.cols,ny:h.rows,nz:nf,X:X.map(a=>a/f),Y:Y.map(a=>a/f),Z:Z.map(a=>a/fz),f,fz}:{...small,f:1,fz:1}
+  return {...small,flat,info:{slices:n,series:sets.size,slice_mm:+dz.toFixed(2),pixel_mm:+h.sp[0].toFixed(3),model_mm:[vx,vy,dz*fz].map(a=>+a.toFixed(2)),matrix:`${h.cols}x${h.rows}`,compressed:!/^raw/.test(NAMES[h.ts])}}
 }
 
 const THIN=1.2
