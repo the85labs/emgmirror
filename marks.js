@@ -54,7 +54,7 @@ export function marker({onTool,onChange,hint}){
       fingers.add(e.pointerId); if(fingers.size>1){ if(drag){ items=JSON.parse(drag.was); drag=null; all() } tap=null; if(cur&&!placing&&cur.pts.length<3)cancel(); return }
       if(e.button)return
       const [x,y]=at(e), stop=()=>{ e.stopPropagation(); if(document.activeElement===inp)inp.blur() }
-      if(!cur){ const h=hit(x,y,e.pointerType==='touch'?28:15); if(h){ stop(); choose(h.i.id); drag={name,i:h.i.id,n:h.n,x,y,was:snap(),from:h.i.pts.map(api.to),moved:false}; return } }
+      if(!cur){ const h=tool==='draw'?null:hit(x,y,e.pointerType==='touch'?28:15); if(h&&(h.n>=0||!api.tools.includes(tool)||h.i.id===sel)){ stop(); choose(h.i.id); drag={name,i:h.i.id,n:h.n,x,y,was:snap(),from:h.i.pts.map(api.to),moved:false}; return } }
       const can=tool!=='move'&&api.tools.includes(tool)
       if(sel!=null)choose(null)
       if(!can)return
